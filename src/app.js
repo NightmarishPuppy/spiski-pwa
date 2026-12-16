@@ -4,6 +4,12 @@ import {
   serializeBackup, backupFileName, summarizeBackup, readBackup,
   mergeBackup, replaceWithBackup, MAX_BACKUP_CHARS
 } from './backup.js';
+import {
+  SYNC_COLLECTIONS, createSyncMeta, normalizeSyncMeta, markItemChanged, markItemDeleted,
+  markCalendarPrefChanged, reconcile, syncMetaFromRemote, makeLocalAuthoritative,
+  updateSyncMetaAfterBulkChange, remoteToLocal
+} from './sync.js';
+import { FIREBASE_CONFIG } from './firebase-config.js';
 
 // ───────────────────────────── Константы и состояние ─────────────────────────────
 
@@ -105,7 +111,22 @@ const els = {
   backupReplaceWarning: $('backupReplaceWarning'),
   backupReplaceYes: $('backupReplaceYes'),
   backupReplaceBack: $('backupReplaceBack'),
-  backupError: $('backupError')
+  backupError: $('backupError'),
+  googleSignIn: $('googleSignIn'),
+  syncSignedOut: $('syncSignedOut'),
+  syncSignedIn: $('syncSignedIn'),
+  syncAvatar: $('syncAvatar'),
+  syncAccountName: $('syncAccountName'),
+  syncAccountEmail: $('syncAccountEmail'),
+  syncStatus: $('syncStatus'),
+  syncChoice: $('syncChoice'),
+  syncActions: $('syncActions'),
+  syncChoiceMerge: $('syncChoiceMerge'),
+  syncChoiceCloud: $('syncChoiceCloud'),
+  syncChoiceLocal: $('syncChoiceLocal'),
+  syncNow: $('syncNow'),
+  syncSignOut: $('syncSignOut'),
+  syncError: $('syncError')
 };
 
 const ICONS = {
@@ -125,7 +146,10 @@ function newId() {
 }
 
 function defaultState() {
-  return { version: 1, activeTab: 'shopping', shopping: [], tasks: [], notes: [], calendarPref: 'auto' };
+  return {
+    version: 1, activeTab: 'shopping', shopping: [], tasks: [], notes: [], calendarPref: 'auto',
+    sync: createSyncMeta()
+  };
 }
 
 function loadState() {
@@ -156,6 +180,7 @@ function loadState() {
         .filter((x) => x && typeof x.text === 'string' && x.text.trim())
         .map((x) => ({ id: String(x.id || newId()), text: x.text, createdAt: Number(x.createdAt) || now }));
     }
+    state.sync = normalizeSyncMeta(raw.sync, state);
     return state;
   } catch {
     return defaultState();
@@ -166,6 +191,7 @@ let storageAvailable = true;
 const state = loadState();
 const drafts = { shopping: '', tasks: '', notes: '' };
 const freshIds = new Set(); // какие строки только что добавлены — для анимации появления
+let suppressSyncSchedule = false;
 
 function saveState() {
   try {
@@ -176,6 +202,7 @@ function saveState() {
       showToast('Хранилище недоступно: изменения не сохранятся после перезагрузки');
     }
   }
+  if (!suppressSyncSchedule) scheduleCloudFlush();
 }
 
 try {
@@ -430,6 +457,7 @@ function renderAll() {
   renderTabs();
   renderHeader();
   renderItems();
+  renderSyncUi();
 }
 
 // ───────────────────────────── Действия со списками ─────────────────────────────
@@ -445,10 +473,12 @@ function toggleItem(mode, id) {
   item.done = !item.done;
   if (item.done) item.completedAt = Date.now();
   else delete item.completedAt;
+  markItemChanged(state, mode, id);
   commit();
 }
 
 function deleteItem(mode, id) {
+  markItemDeleted(state, mode, id);
   state[mode] = state[mode].filter((x) => x.id !== id);
   drafts[mode] = drafts[mode] || '';
   commit();
@@ -458,6 +488,9 @@ function clearDone() {
   const mode = state.activeTab;
   if (mode === 'notes') return;
   const before = state[mode].length;
+  for (const item of state[mode]) {
+    if (item.done) markItemDeleted(state, mode, item.id);
+  }
   state[mode] = state[mode].filter((x) => !x.done);
   const removed = before - state[mode].length;
   if (removed > 0) {
@@ -475,6 +508,7 @@ function addShoppingItems(items) {
       if (existing.done) {
         existing.done = false;
         delete existing.completedAt;
+        markItemChanged(state, 'shopping', existing.id);
         added += 1;
       } else {
         duplicates += 1;
@@ -483,6 +517,7 @@ function addShoppingItems(items) {
     }
     const item = { id: newId(), text: name, done: false, createdAt: Date.now() };
     state.shopping.push(item);
+    markItemChanged(state, 'shopping', item.id);
     freshIds.add(item.id);
     added += 1;
   }
@@ -499,6 +534,7 @@ function addTaskItems(parsed) {
       if (same.done) {
         same.done = false;
         delete same.completedAt;
+        markItemChanged(state, 'tasks', same.id);
         added += 1;
       } else {
         duplicates += 1;
@@ -507,6 +543,7 @@ function addTaskItems(parsed) {
     }
     const item = { id: newId(), text: parsedTask.title, done: false, createdAt: Date.now(), due: parsedTask.due || null };
     state.tasks.push(item);
+    markItemChanged(state, 'tasks', item.id);
     freshIds.add(item.id);
     added += 1;
   }
@@ -576,6 +613,7 @@ function submitRaw(raw) {
   }
   const note = { id: newId(), text: noteText, createdAt: Date.now() };
   state.notes.push(note);
+  markItemChanged(state, 'notes', note.id);
   freshIds.add(note.id);
   saveState();
   renderAll();
@@ -757,7 +795,11 @@ function applyBackupMerge() {
     setStatus('В копии нет ничего нового: все её записи уже есть в списках.', '');
     return;
   }
-  Object.assign(state, result.state);
+  const beforeImport = JSON.parse(JSON.stringify(state));
+  const nextState = result.state;
+  nextState.sync = JSON.parse(JSON.stringify(beforeImport.sync));
+  updateSyncMetaAfterBulkChange(beforeImport, nextState, Date.now());
+  Object.assign(state, nextState);
   saveState();
   renderAll();
   const parts = [];
@@ -791,12 +833,530 @@ function showBackupReplaceConfirm() {
 function applyBackupReplace() {
   if (!pendingBackup) return;
   const result = replaceWithBackup(state, pendingBackup.backup.data);
-  Object.assign(state, result.state);
+  const beforeImport = JSON.parse(JSON.stringify(state));
+  const nextState = result.state;
+  nextState.sync = JSON.parse(JSON.stringify(beforeImport.sync));
+  updateSyncMetaAfterBulkChange(beforeImport, nextState, Date.now());
+  Object.assign(state, nextState);
   freshIds.clear();
   saveState();
   renderAll();
   closeSettingsDialog();
   setStatus(`Списки восстановлены из копии: ${backupCountsText(result.stats)}.`, 'good');
+}
+
+// ───────────────────────────── Синхронизация с Firebase ─────────────────────────────
+// Локальное состояние остаётся главным для интерфейса и localStorage. Firebase Auth даёт аккаунт,
+// Cloud Firestore хранит по документу на каждый элемент; reconcile() из sync.js решает,
+// какая версия новее. Без сети приложение работает как обычно, а изменения уходят в облако позже.
+
+let firebaseReady = false;
+let fbAuth = null;
+let fbDb = null;
+let currentUser = null;
+let authBusy = false;
+let syncGeneration = 0;
+let syncUnsubs = [];
+let syncListenersReady = false;
+let remoteCache = emptyRemoteSnapshot();
+let remoteReady = new Set();
+let syncStatusText = '';
+let syncStatusKind = '';
+let syncErrorText = '';
+let pendingSyncChoice = null;
+let syncFlushTimer = null;
+let syncFlushQueued = false;
+let syncFlushing = false;
+
+function emptyRemoteSnapshot() {
+  return { shopping: [], tasks: [], notes: [], prefs: null };
+}
+
+function countLocalItems() {
+  return SYNC_COLLECTIONS.reduce((sum, col) => sum + state[col].length, 0);
+}
+
+function countRemoteItems(remote) {
+  return SYNC_COLLECTIONS.reduce(
+    (sum, col) => sum + (remote[col] || []).filter((doc) => doc && !doc.deleted && typeof doc.text === 'string' && doc.text.trim()).length,
+    0
+  );
+}
+
+function friendlyAuthError(error) {
+  const code = error && error.code;
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+    case 'auth/redirect-cancelled-by-user':
+      return 'Вход отменён.';
+    case 'auth/popup-blocked':
+      return 'Браузер заблокировал окно входа. Разрешите всплывающие окна для этого сайта и попробуйте снова.';
+    case 'auth/network-request-failed':
+      return 'Нет связи с Google. Проверьте интернет и попробуйте снова.';
+    case 'auth/unauthorized-domain':
+      return 'Этот сайт пока не разрешён для входа. Напишите мне — добавлю домен в Firebase.';
+    case 'auth/operation-not-allowed':
+      return 'Вход через Google пока не включён в проекте Firebase.';
+    default:
+      return 'Не удалось войти через Google. Попробуйте ещё раз.';
+  }
+}
+
+function friendlySyncError(error) {
+  const code = error && error.code;
+  switch (code) {
+    case 'permission-denied':
+      return 'Облако не разрешило доступ к данным. Попробуйте выйти и войти снова.';
+    case 'unavailable':
+    case 'failed-precondition':
+      return 'Облако сейчас недоступно. Изменения сохранены на устройстве и отправятся позже.';
+    case 'unauthenticated':
+      return 'Нужно войти в аккаунт заново.';
+    default:
+      return 'Не удалось связаться с облаком. Проверьте интернет и попробуйте ещё раз.';
+  }
+}
+
+function setSyncStatus(message, kind = '') {
+  syncStatusText = message || '';
+  syncStatusKind = kind || '';
+  renderSyncStatus();
+}
+
+function renderSyncStatus() {
+  if (!els.syncStatus) return;
+  els.syncStatus.textContent = syncStatusText;
+  els.syncStatus.className = 'sync-status' + (syncStatusKind ? ` is-${syncStatusKind}` : '');
+}
+
+function showSyncError(message) {
+  syncErrorText = message || '';
+  if (!els.syncError) return;
+  els.syncError.textContent = syncErrorText;
+  els.syncError.hidden = !syncErrorText;
+}
+
+function renderSyncUi() {
+  if (!els.syncSignedOut) return;
+  const signedIn = Boolean(currentUser);
+  els.syncSignedOut.hidden = signedIn;
+  els.syncSignedIn.hidden = !signedIn;
+  els.googleSignIn.disabled = authBusy || !firebaseReady;
+  if (!signedIn) {
+    showSyncError(syncErrorText);
+    renderSyncStatus();
+    return;
+  }
+  const name = currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'Пользователь');
+  const email = currentUser.email || '';
+  els.syncAccountName.textContent = name;
+  els.syncAccountEmail.textContent = email;
+  els.syncAccountEmail.hidden = !email;
+  els.syncAvatar.textContent = (name.trim()[0] || '?').toUpperCase();
+  const choosing = Boolean(pendingSyncChoice);
+  els.syncChoice.hidden = !choosing;
+  els.syncActions.hidden = choosing;
+  els.syncNow.disabled = authBusy || choosing;
+  els.syncSignOut.disabled = authBusy;
+  showSyncError(syncErrorText);
+  renderSyncStatus();
+}
+
+function docsToRemote(collection, snapshot) {
+  const records = [];
+  snapshot.forEach((doc) => {
+    const data = doc.data() || {};
+    if (data.deleted) {
+      const updatedAt = Number(data.updatedAt) || 0;
+      if (updatedAt > 0) records.push({ id: doc.id, deleted: true, updatedAt });
+      return;
+    }
+    if (typeof data.text !== 'string' || !data.text.trim()) return;
+    const updatedAt = Number(data.updatedAt) || 0;
+    if (updatedAt <= 0) return;
+    const item = { id: doc.id, text: data.text, createdAt: Number(data.createdAt) || 0, updatedAt };
+    if (collection !== 'notes') {
+      item.done = Boolean(data.done);
+      if (item.done && Number.isFinite(data.completedAt)) item.completedAt = data.completedAt;
+    }
+    if (collection === 'tasks') {
+      item.due = data.due && typeof data.due.date === 'string'
+        ? { date: data.due.date, time: typeof data.due.time === 'string' ? data.due.time : null }
+        : null;
+    }
+    records.push(item);
+  });
+  return records;
+}
+
+function snapshotPrefs(doc) {
+  if (!doc.exists) return null;
+  const data = doc.data() || {};
+  return { calendarPref: data.calendarPref, updatedAt: Number(data.updatedAt) || 0 };
+}
+
+async function fetchRemoteSnapshot(uid) {
+  const base = fbDb.collection('users').doc(uid);
+  const [shopping, tasks, notes, prefsDoc] = await Promise.all([
+    base.collection('shopping').get(),
+    base.collection('tasks').get(),
+    base.collection('notes').get(),
+    base.collection('meta').doc('prefs').get()
+  ]);
+  return {
+    shopping: docsToRemote('shopping', shopping),
+    tasks: docsToRemote('tasks', tasks),
+    notes: docsToRemote('notes', notes),
+    prefs: snapshotPrefs(prefsDoc)
+  };
+}
+
+function adoptLocalState(nextState) {
+  suppressSyncSchedule = true;
+  try {
+    Object.assign(state, nextState);
+    saveState();
+  } finally {
+    suppressSyncSchedule = false;
+  }
+  freshIds.clear();
+  renderAll();
+}
+
+async function writePushes(uid, pushes) {
+  if (!pushes.length) return;
+  if (!fbDb || !currentUser || currentUser.uid !== uid) return;
+  const base = fbDb.collection('users').doc(uid);
+  const operations = pushes.map((push) => {
+    if (push.collection === 'meta') return base.collection('meta').doc('prefs').set(push.data);
+    return base.collection(push.collection).doc(push.id).set(push.data);
+  });
+  const results = await Promise.allSettled(operations);
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
+function buildStateFromRemote(remote) {
+  const next = {};
+  for (const col of SYNC_COLLECTIONS) {
+    next[col] = (remote[col] || [])
+      .filter((doc) => doc && !doc.deleted && typeof doc.text === 'string' && doc.text.trim())
+      .map((doc) => remoteToLocal(col, doc))
+      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+  }
+  const remotePref = remote.prefs && ['auto', 'google', 'apple'].includes(remote.prefs.calendarPref)
+    ? remote.prefs.calendarPref : state.calendarPref;
+  next.calendarPref = remotePref;
+  return next;
+}
+
+function detachSyncListeners() {
+  for (const unsubscribe of syncUnsubs) {
+    try { unsubscribe(); } catch { /* слушатель уже отписан */ }
+  }
+  syncUnsubs = [];
+  syncListenersReady = false;
+  remoteCache = emptyRemoteSnapshot();
+  remoteReady = new Set();
+  pendingSyncChoice = null;
+  if (syncFlushTimer) {
+    clearTimeout(syncFlushTimer);
+    syncFlushTimer = null;
+  }
+  syncFlushQueued = false;
+}
+
+function attachSyncListeners(uid, generation) {
+  detachSyncListeners();
+  const base = fbDb.collection('users').doc(uid);
+  const mark = (key) => {
+    if (generation !== syncGeneration) return;
+    remoteReady.add(key);
+    if (remoteReady.size === 4) {
+      syncListenersReady = true;
+      scheduleCloudFlush(0);
+    }
+  };
+  const fail = (error) => {
+    if (generation !== syncGeneration) return;
+    console.warn('Синхронизация: ошибка слушателя', error && error.code ? error.code : error);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
+    } else {
+      setSyncStatus('Не удалось синхронизироваться. Нажмите «Синхронизировать».', 'error');
+      showSyncError(friendlySyncError(error));
+    }
+  };
+  for (const col of SYNC_COLLECTIONS) {
+    syncUnsubs.push(base.collection(col).onSnapshot((snapshot) => {
+      if (generation !== syncGeneration) return;
+      remoteCache[col] = docsToRemote(col, snapshot);
+      mark(col);
+    }, fail));
+  }
+  syncUnsubs.push(base.collection('meta').doc('prefs').onSnapshot((doc) => {
+    if (generation !== syncGeneration) return;
+    remoteCache.prefs = snapshotPrefs(doc);
+    mark('prefs');
+  }, fail));
+}
+
+function scheduleCloudFlush(delay = 30) {
+  if (!currentUser || !fbDb || pendingSyncChoice || !syncListenersReady) return;
+  if (syncFlushTimer) clearTimeout(syncFlushTimer);
+  syncFlushTimer = setTimeout(() => {
+    syncFlushTimer = null;
+    flushCloud();
+  }, delay);
+}
+
+async function flushCloud() {
+  if (!currentUser || !fbDb || pendingSyncChoice || !syncListenersReady) return;
+  if (syncFlushing) {
+    syncFlushQueued = true;
+    return;
+  }
+  const generation = syncGeneration;
+  const uid = currentUser.uid;
+  syncFlushing = true;
+  try {
+    const snapshot = {
+      shopping: remoteCache.shopping,
+      tasks: remoteCache.tasks,
+      notes: remoteCache.notes,
+      prefs: remoteCache.prefs
+    };
+    const result = reconcile(state, snapshot, { now: Date.now() });
+    if (generation !== syncGeneration) return;
+    if (JSON.stringify(result.state) !== JSON.stringify(state)) adoptLocalState(result.state);
+    if (result.pushes.length) await writePushes(uid, result.pushes);
+    if (generation !== syncGeneration) return;
+    setSyncStatus('Синхронизировано', 'ok');
+    showSyncError('');
+  } catch (error) {
+    if (generation === syncGeneration) {
+      console.warn('Синхронизация не удалась:', error && error.code ? error.code : error);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
+      } else {
+        setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
+        showSyncError(friendlySyncError(error));
+      }
+    }
+  } finally {
+    syncFlushing = false;
+    if (syncFlushQueued) {
+      syncFlushQueued = false;
+      scheduleCloudFlush(0);
+    }
+  }
+}
+
+async function applySyncChoice(kind) {
+  const choice = pendingSyncChoice;
+  if (!choice) return;
+  const { remote, uid, generation } = choice;
+  pendingSyncChoice = null;
+  showSyncError('');
+  setSyncStatus('Синхронизация…', 'busy');
+  renderSyncUi();
+  try {
+    if (kind === 'cloud') {
+      const next = { ...state, ...buildStateFromRemote(remote), sync: syncMetaFromRemote(remote) };
+      adoptLocalState(next);
+    } else if (kind === 'local') {
+      makeLocalAuthoritative(state, remote, Date.now());
+      const result = reconcile(state, remote, { now: Date.now() });
+      adoptLocalState(result.state);
+      await writePushes(uid, result.pushes);
+    } else {
+      const result = reconcile(state, remote, { now: Date.now() });
+      adoptLocalState(result.state);
+      await writePushes(uid, result.pushes);
+    }
+    if (generation !== syncGeneration || !currentUser || currentUser.uid !== uid) return;
+    attachSyncListeners(uid, generation);
+    if (kind === 'cloud') setSyncStatus('Данные взяты из облака', 'ok');
+    else if (kind === 'local') setSyncStatus('Данные этого устройства загружены в облако', 'ok');
+    else setSyncStatus('Списки объединены и синхронизированы', 'ok');
+    showSyncError('');
+  } catch (error) {
+    if (generation === syncGeneration) {
+      console.warn('Не удалось завершить первичную синхронизацию:', error && error.code ? error.code : error);
+      attachSyncListeners(uid, generation);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
+      } else {
+        setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
+        showSyncError(friendlySyncError(error));
+      }
+    }
+  } finally {
+    renderSyncUi();
+  }
+}
+
+async function resolveSyncChoice(kind) {
+  if (!pendingSyncChoice || authBusy) return;
+  authBusy = true;
+  renderSyncUi();
+  try {
+    await applySyncChoice(kind);
+  } finally {
+    authBusy = false;
+    renderSyncUi();
+  }
+}
+
+async function startCloudSync(user) {
+  const generation = ++syncGeneration;
+  detachSyncListeners();
+  authBusy = false;
+  showSyncError('');
+  setSyncStatus('Подключаемся к облаку…', 'busy');
+  renderSyncUi();
+  try {
+    const remote = await fetchRemoteSnapshot(user.uid);
+    if (generation !== syncGeneration || !currentUser || currentUser.uid !== user.uid) return;
+    if (countRemoteItems(remote) > 0 && countLocalItems() > 0) {
+      pendingSyncChoice = { remote, uid: user.uid, generation };
+      setSyncStatus('В облаке уже есть списки — выберите, что с ними сделать.', '');
+      renderSyncUi();
+      return;
+    }
+    await applySyncChoice('merge');
+  } catch (error) {
+    if (generation !== syncGeneration) return;
+    console.warn('Не удалось прочитать облако:', error && error.code ? error.code : error);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncStatus('Нет сети — списки пока на этом устройстве. Синхронизация начнётся, когда появится интернет.', 'busy');
+      attachSyncListeners(user.uid, generation);
+    } else {
+      setSyncStatus('Не удалось связаться с облаком. Проверьте интернет и нажмите «Синхронизировать».', 'error');
+      showSyncError(friendlySyncError(error));
+    }
+  }
+}
+
+async function syncNow() {
+  if (!currentUser || !fbDb || authBusy || pendingSyncChoice) return;
+  const uid = currentUser.uid;
+  const generation = syncGeneration;
+  showSyncError('');
+  setSyncStatus('Синхронизация…', 'busy');
+  renderSyncUi();
+  try {
+    if (!syncUnsubs.length) {
+      attachSyncListeners(uid, generation);
+      return;
+    }
+    const remote = await fetchRemoteSnapshot(uid);
+    if (generation !== syncGeneration) return;
+    remoteCache = remote;
+    remoteReady = new Set([...SYNC_COLLECTIONS, 'prefs']);
+    syncListenersReady = true;
+    await flushCloud();
+  } catch (error) {
+    if (generation !== syncGeneration) return;
+    console.warn('Синхронизация не удалась:', error && error.code ? error.code : error);
+    setSyncStatus('Не удалось синхронизировать. Проверьте интернет и попробуйте ещё раз.', 'error');
+    showSyncError(friendlySyncError(error));
+  }
+}
+
+function handleAuthStateChanged(user) {
+  if (user) {
+    if (currentUser && currentUser.uid === user.uid) {
+      currentUser = user;
+      renderSyncUi();
+      return;
+    }
+    currentUser = user;
+    renderSyncUi();
+    startCloudSync(user);
+  } else {
+    syncGeneration++;
+    detachSyncListeners();
+    currentUser = null;
+    authBusy = false;
+    syncStatusText = '';
+    syncStatusKind = '';
+    showSyncError('');
+    renderSyncUi();
+  }
+}
+
+async function signInWithGoogle() {
+  if (!fbAuth || authBusy || !window.firebase) return;
+  authBusy = true;
+  showSyncError('');
+  renderSyncUi();
+  try {
+    const provider = new window.firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const standaloneOnIOS = window.navigator.standalone === true;
+    if (standaloneOnIOS) {
+      await fbAuth.signInWithRedirect(provider);
+      return;
+    }
+    try {
+      await fbAuth.signInWithPopup(provider);
+    } catch (error) {
+      if (error && ['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment'].includes(error.code)) {
+        await fbAuth.signInWithRedirect(provider);
+        return;
+      }
+      throw error;
+    }
+  } catch (error) {
+    if (!['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/redirect-cancelled-by-user'].includes(error && error.code)) {
+      console.warn('Вход через Google не удался:', error && error.code ? error.code : error);
+    }
+    showSyncError(friendlyAuthError(error));
+    setSyncStatus('Войти не удалось', 'error');
+  } finally {
+    authBusy = false;
+    renderSyncUi();
+  }
+}
+
+async function signOutFromSync() {
+  if (!fbAuth || authBusy) return;
+  authBusy = true;
+  renderSyncUi();
+  showSyncError('');
+  try {
+    await fbAuth.signOut();
+  } catch (error) {
+    console.warn('Не удалось выйти:', error && error.code ? error.code : error);
+    showSyncError('Не удалось выйти из аккаунта. Попробуйте ещё раз.');
+    authBusy = false;
+    renderSyncUi();
+  }
+}
+
+function initFirebase() {
+  try {
+    if (!window.firebase || typeof window.firebase.initializeApp !== 'function') {
+      throw new Error('Firebase SDK не загрузился');
+    }
+    if (!window.firebase.apps.length) window.firebase.initializeApp(FIREBASE_CONFIG);
+    fbAuth = window.firebase.auth();
+    fbDb = window.firebase.firestore();
+    firebaseReady = true;
+    fbAuth.onAuthStateChanged(handleAuthStateChanged);
+    fbAuth.getRedirectResult().catch((error) => {
+      if (error && !['auth/no-auth-event', 'auth/redirect-cancelled-by-user'].includes(error.code)) {
+        showSyncError(friendlyAuthError(error));
+      }
+    });
+  } catch (error) {
+    firebaseReady = false;
+    console.warn('Firebase не инициализирован:', error && error.message ? error.message : error);
+    showSyncError('Синхронизация сейчас недоступна: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.');
+  }
+  renderSyncUi();
 }
 
 // ───────────────────────────── Превью распознавания и поле ввода ─────────────────────────────
@@ -1113,6 +1673,7 @@ els.cancelVoice.addEventListener('click', () => cancelDictation());
 els.clearDone.addEventListener('click', clearDone);
 els.calendarPref.addEventListener('change', () => {
   state.calendarPref = els.calendarPref.value;
+  markCalendarPrefChanged(state);
   saveState();
   renderAll();
   const provider = effectiveProvider();
@@ -1152,6 +1713,26 @@ els.settingsDialog.addEventListener('click', (event) => {
     && event.clientY >= rect.top && event.clientY <= rect.bottom;
   if (!inside) closeSettingsDialog();
 });
+
+els.googleSignIn.addEventListener('click', signInWithGoogle);
+els.syncChoiceMerge.addEventListener('click', () => resolveSyncChoice('merge'));
+els.syncChoiceCloud.addEventListener('click', () => resolveSyncChoice('cloud'));
+els.syncChoiceLocal.addEventListener('click', () => resolveSyncChoice('local'));
+els.syncNow.addEventListener('click', syncNow);
+els.syncSignOut.addEventListener('click', signOutFromSync);
+window.addEventListener('online', () => {
+  if (currentUser && !pendingSyncChoice) syncNow();
+});
+window.addEventListener('offline', () => {
+  if (currentUser && !pendingSyncChoice) {
+    setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && currentUser && !pendingSyncChoice && syncListenersReady) {
+    scheduleCloudFlush(0);
+  }
+});
 window.addEventListener('resize', updateEntryPlaceholder);
 
 document.addEventListener('keydown', (event) => {
@@ -1190,6 +1771,7 @@ renderAll();
 autoGrow();
 updateComposerPreview();
 updateListeningUi();
+initFirebase();
 if (!storageAvailable) {
   setStatus('Локальное хранилище недоступно: списки будут работать до перезагрузки страницы.', 'error');
 }
