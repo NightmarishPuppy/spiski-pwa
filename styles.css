@@ -443,6 +443,8 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .btn svg { width: 17px; height: 17px; flex: none; }
 .btn:hover { transform: translateY(-1px); }
 .btn:active { transform: scale(0.985); }
+a.btn { text-decoration: none; }
+.btn.is-disabled { opacity: 0.55; }
 .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 10px 20px -12px var(--accent-strong); }
 .btn-primary:hover { filter: brightness(1.05); }
 .btn-soft { background: var(--accent-soft); color: var(--accent-ink); }

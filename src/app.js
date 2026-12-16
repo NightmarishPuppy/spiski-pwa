@@ -113,6 +113,8 @@ const els = {
   backupReplaceBack: $('backupReplaceBack'),
   backupError: $('backupError'),
   googleSignIn: $('googleSignIn'),
+  safariSignInLink: $('safariSignInLink'),
+  safariHandoffNote: $('safariHandoffNote'),
   syncSignedOut: $('syncSignedOut'),
   syncSignedIn: $('syncSignedIn'),
   syncAvatar: $('syncAvatar'),
@@ -937,17 +939,276 @@ function showSyncError(message) {
   els.syncError.hidden = !syncErrorText;
 }
 
+// Вход через Safari для установленного PWA на iPad.
+// iOS не делится Google-сессией с домашним экраном, поэтому PWA открывает страницу входа
+// в Safari (там аккаунт уже выбран), а та передаёт одноразовый Google ID-token через Firestore
+// в документ authHandoffs/{случайный код}. Правила Firestore разрешают только создать «pending»
+// и один раз обновить его вошедшему пользователю; код живёт 10 минут.
+const SAFARI_AUTH_URL = 'https://spiski-pwa.firebaseapp.com/auth.html';
+const HANDOFF_STORAGE_KEY = 'spiski-pwa.auth-handoff.v1';
+const HANDOFF_TTL_MS = 10 * 60 * 1000;
+let safariHandoff = loadStoredSafariHandoff();
+let handoffPollTimer = null;
+let handoffPollToken = 0;
+let handoffBusy = false;
+let handoffPreparing = false;
+let handoffRetryAfter = 0;
+
+function isIOSStandalone() {
+  const nav = window.navigator || {};
+  if (nav.standalone === true) return true;
+  const ua = nav.userAgent || '';
+  const iosLike = /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && Number(nav.maxTouchPoints || 0) > 1);
+  const standaloneDisplay = typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches;
+  return iosLike && standaloneDisplay;
+}
+
+function makeHandoffCode() {
+  const bytes = new Uint8Array(24);
+  if (window.crypto && typeof window.crypto.getRandomValues === 'function') window.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function safariHelperUrl(code) {
+  return `${SAFARI_AUTH_URL}?code=${encodeURIComponent(code)}`;
+}
+
+function loadStoredSafariHandoff() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HANDOFF_STORAGE_KEY) || 'null');
+    if (raw && typeof raw.code === 'string' && Number.isFinite(Number(raw.expiresAt)) && Number(raw.expiresAt) > Date.now()) {
+      return { code: raw.code, expiresAt: Number(raw.expiresAt), docReady: false };
+    }
+    localStorage.removeItem(HANDOFF_STORAGE_KEY);
+  } catch { /* localStorage недоступен */ }
+  return null;
+}
+
+function saveSafariHandoff() {
+  try {
+    if (safariHandoff) localStorage.setItem(HANDOFF_STORAGE_KEY, JSON.stringify({ code: safariHandoff.code, expiresAt: safariHandoff.expiresAt }));
+    else localStorage.removeItem(HANDOFF_STORAGE_KEY);
+  } catch { /* localStorage недоступен */ }
+}
+
+function updateSafariLinkUi() {
+  if (!els.safariSignInLink) return;
+  const ready = Boolean(safariHandoff && safariHandoff.docReady && safariHandoff.expiresAt > Date.now()
+    && firebaseReady && !authBusy && !handoffBusy);
+  if (ready) els.safariSignInLink.setAttribute('href', safariHelperUrl(safariHandoff.code));
+  else els.safariSignInLink.setAttribute('href', '#');
+  els.safariSignInLink.classList.toggle('is-disabled', !ready);
+  els.safariSignInLink.setAttribute('aria-disabled', String(!ready));
+}
+
+function stopHandoffPolling() {
+  if (handoffPollTimer) {
+    clearTimeout(handoffPollTimer);
+    handoffPollTimer = null;
+  }
+  handoffPollToken++;
+}
+
+function clearSafariHandoff() {
+  stopHandoffPolling();
+  safariHandoff = null;
+  saveSafariHandoff();
+  updateSafariLinkUi();
+}
+
+async function completeSafariHandoff(code, data) {
+  if (handoffBusy) return;
+  handoffBusy = true;
+  stopHandoffPolling();
+  showSyncError('');
+  setSyncStatus('Завершаем вход через Google…', 'busy');
+  let succeeded = false;
+  try {
+    const credential = window.firebase.auth.GoogleAuthProvider.credential(data.idToken);
+    await fbAuth.signInWithCredential(credential);
+    succeeded = true;
+    clearSafariHandoff();
+    try { await fbDb.collection('authHandoffs').doc(code).delete(); } catch { /* документ истечёт сам */ }
+  } catch (error) {
+    console.warn('Не удалось войти по одноразовому коду из Safari:', error && error.code ? error.code : error);
+    clearSafariHandoff();
+    showSyncError('Не удалось завершить вход через Safari. Нажмите кнопку и попробуйте ещё раз.');
+    setSyncStatus('Войти не удалось', 'error');
+  } finally {
+    handoffBusy = false;
+    if (!succeeded) renderSyncUi();
+  }
+}
+
+async function checkHandoffOnce(code) {
+  if (!safariHandoff || safariHandoff.code !== code) return false;
+  if (Date.now() >= safariHandoff.expiresAt) {
+    expireSafariHandoff();
+    return false;
+  }
+  try {
+    const snap = await fbDb.collection('authHandoffs').doc(code).get();
+    if (!safariHandoff || safariHandoff.code !== code) return false;
+    if (!snap.exists) {
+      expireSafariHandoff();
+      return false;
+    }
+    const data = snap.data() || {};
+    if (!safariHandoff.docReady) {
+      safariHandoff.docReady = true;
+      updateSafariLinkUi();
+    }
+    if (data.status === 'ready' && typeof data.idToken === 'string') {
+      await completeSafariHandoff(code, data);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    if (!safariHandoff || safariHandoff.code !== code) return false;
+    if (error && error.code === 'permission-denied') {
+      expireSafariHandoff();
+      return false;
+    }
+    return true; // сети нет — попробуем ещё
+  }
+}
+
+function startHandoffPolling(code) {
+  if (!safariHandoff || safariHandoff.code !== code || currentUser || !fbDb) return;
+  stopHandoffPolling();
+  const token = handoffPollToken;
+  const tick = async () => {
+    if (token !== handoffPollToken || !safariHandoff || safariHandoff.code !== code || currentUser) return;
+    const keepGoing = await checkHandoffOnce(code);
+    if (keepGoing && token === handoffPollToken && safariHandoff && safariHandoff.code === code && !currentUser) {
+      handoffPollTimer = setTimeout(tick, 1500);
+    }
+  };
+  handoffPollTimer = setTimeout(tick, 250);
+}
+
+function pollHandoffNow() {
+  if (!safariHandoff || currentUser || !firebaseReady || handoffBusy) return;
+  if (!safariHandoff.docReady) {
+    if (!handoffPreparing) restoreSafariHandoff();
+    return;
+  }
+  startHandoffPolling(safariHandoff.code);
+}
+
+function expireSafariHandoff() {
+  clearSafariHandoff();
+  if (currentUser) return;
+  showSyncError('Время входа через Safari истекло. Нажмите кнопку ещё раз.');
+  setSyncStatus('', '');
+  renderSyncUi();
+}
+
+async function restoreSafariHandoff() {
+  if (!safariHandoff || !fbDb || currentUser) return;
+  if (safariHandoff.expiresAt <= Date.now()) {
+    clearSafariHandoff();
+    return;
+  }
+  const code = safariHandoff.code;
+  handoffPreparing = true;
+  try {
+    const snap = await fbDb.collection('authHandoffs').doc(code).get();
+    if (!safariHandoff || safariHandoff.code !== code) return;
+    if (!safariHandoff.docReady) {
+      safariHandoff.docReady = true;
+      updateSafariLinkUi();
+    }
+    const data = snap.exists ? (snap.data() || {}) : null;
+    if (!data) {
+      clearSafariHandoff();
+      handoffPreparing = false;
+      renderSyncUi();
+      return;
+    }
+    handoffPreparing = false;
+    if (data.status === 'ready' && typeof data.idToken === 'string') {
+      await completeSafariHandoff(code, data);
+      return;
+    }
+    startHandoffPolling(code);
+  } catch (error) {
+    handoffPreparing = false;
+    if (!safariHandoff || safariHandoff.code !== code) return;
+    if (error && error.code === 'permission-denied') {
+      clearSafariHandoff();
+      renderSyncUi();
+      return;
+    }
+    // Сети нет: при её появлении повторим.
+    startHandoffPolling(code);
+  }
+}
+
+function ensureSafariHandoff() {
+  if (!fbDb || !firebaseReady || currentUser || handoffBusy || handoffPreparing) return;
+  if (safariHandoff && safariHandoff.expiresAt > Date.now() + 5000) {
+    if (safariHandoff.docReady) {
+      updateSafariLinkUi();
+      if (!handoffPollTimer) startHandoffPolling(safariHandoff.code);
+    } else {
+      restoreSafariHandoff();
+    }
+    return;
+  }
+  if (Date.now() < handoffRetryAfter) return;
+  const code = makeHandoffCode();
+  const expiresAt = Date.now() + HANDOFF_TTL_MS;
+  safariHandoff = { code, expiresAt, docReady: false };
+  saveSafariHandoff();
+  updateSafariLinkUi();
+  handoffPreparing = true;
+  const Firestore = window.firebase.firestore;
+  fbDb.collection('authHandoffs').doc(code).set({
+    status: 'pending',
+    createdAt: Firestore.FieldValue.serverTimestamp(),
+    expiresAt: Firestore.Timestamp.fromMillis(expiresAt)
+  }).then(() => {
+    handoffPreparing = false;
+    if (!safariHandoff || safariHandoff.code !== code) return;
+    safariHandoff.docReady = true;
+    handoffRetryAfter = 0;
+    updateSafariLinkUi();
+    if (syncStatusKind === 'busy') setSyncStatus('', '');
+    startHandoffPolling(code);
+  }).catch((error) => {
+    handoffPreparing = false;
+    if (!safariHandoff || safariHandoff.code !== code) return;
+    console.warn('Не удалось подготовить вход через Safari:', error && error.code ? error.code : error);
+    clearSafariHandoff();
+    handoffRetryAfter = Date.now() + 5000;
+    showSyncError('Не удалось подготовить вход через Safari. Проверьте интернет и нажмите кнопку ещё раз.');
+    setSyncStatus('', 'error');
+    updateSafariLinkUi();
+  });
+}
+
 function renderSyncUi() {
   if (!els.syncSignedOut) return;
   const signedIn = Boolean(currentUser);
+  const safariMode = isIOSStandalone();
   els.syncSignedOut.hidden = signedIn;
   els.syncSignedIn.hidden = !signedIn;
+  els.googleSignIn.hidden = safariMode;
   els.googleSignIn.disabled = authBusy || !firebaseReady;
+  els.safariSignInLink.hidden = !safariMode;
+  els.safariHandoffNote.hidden = !safariMode;
   if (!signedIn) {
+    if (safariMode && firebaseReady && !authBusy && !handoffBusy && !handoffPreparing && Date.now() >= handoffRetryAfter) {
+      ensureSafariHandoff();
+    }
+    updateSafariLinkUi();
     showSyncError(syncErrorText);
     renderSyncStatus();
     return;
   }
+  updateSafariLinkUi();
   const name = currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'Пользователь');
   const email = currentUser.email || '';
   els.syncAccountName.textContent = name;
@@ -1267,6 +1528,7 @@ async function syncNow() {
 
 function handleAuthStateChanged(user) {
   if (user) {
+    if (safariHandoff) clearSafariHandoff();
     if (currentUser && currentUser.uid === user.uid) {
       currentUser = user;
       renderSyncUi();
@@ -1295,11 +1557,6 @@ async function signInWithGoogle() {
   try {
     const provider = new window.firebase.auth.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
-    const standaloneOnIOS = window.navigator.standalone === true;
-    if (standaloneOnIOS) {
-      await fbAuth.signInWithRedirect(provider);
-      return;
-    }
     try {
       await fbAuth.signInWithPopup(provider);
     } catch (error) {
@@ -1351,6 +1608,7 @@ function initFirebase() {
         showSyncError(friendlyAuthError(error));
       }
     });
+    if (safariHandoff) restoreSafariHandoff();
   } catch (error) {
     firebaseReady = false;
     console.warn('Firebase не инициализирован:', error && error.message ? error.message : error);
@@ -1715,6 +1973,25 @@ els.settingsDialog.addEventListener('click', (event) => {
 });
 
 els.googleSignIn.addEventListener('click', signInWithGoogle);
+els.safariSignInLink.addEventListener('click', (event) => {
+  if (!firebaseReady || authBusy || handoffBusy) {
+    event.preventDefault();
+    return;
+  }
+  if (!safariHandoff || safariHandoff.expiresAt <= Date.now() + 5000) {
+    if (safariHandoff) clearSafariHandoff();
+    ensureSafariHandoff();
+  }
+  if (!safariHandoff || !safariHandoff.docReady) {
+    event.preventDefault();
+    if (safariHandoff && !safariHandoff.docReady) {
+      setSyncStatus('Готовим вход через Safari…', 'busy');
+      renderSyncStatus();
+    }
+    return;
+  }
+  updateSafariLinkUi();
+});
 els.syncChoiceMerge.addEventListener('click', () => resolveSyncChoice('merge'));
 els.syncChoiceCloud.addEventListener('click', () => resolveSyncChoice('cloud'));
 els.syncChoiceLocal.addEventListener('click', () => resolveSyncChoice('local'));
@@ -1722,6 +1999,7 @@ els.syncNow.addEventListener('click', syncNow);
 els.syncSignOut.addEventListener('click', signOutFromSync);
 window.addEventListener('online', () => {
   if (currentUser && !pendingSyncChoice) syncNow();
+  else if (safariHandoff) pollHandoffNow();
 });
 window.addEventListener('offline', () => {
   if (currentUser && !pendingSyncChoice) {
@@ -1729,9 +2007,9 @@ window.addEventListener('offline', () => {
   }
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && currentUser && !pendingSyncChoice && syncListenersReady) {
-    scheduleCloudFlush(0);
-  }
+  if (document.visibilityState !== 'visible') return;
+  if (currentUser && !pendingSyncChoice && syncListenersReady) scheduleCloudFlush(0);
+  else if (safariHandoff && !currentUser) pollHandoffNow();
 });
 window.addEventListener('resize', updateEntryPlaceholder);
 
