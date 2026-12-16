@@ -971,7 +971,7 @@ function makeHandoffCode() {
 }
 
 function safariHelperUrl(code) {
-  return `${SAFARI_AUTH_URL}?code=${encodeURIComponent(code)}`;
+  return `${SAFARI_AUTH_URL}?code=${encodeURIComponent(code)}&embedded=1`;
 }
 
 function loadStoredSafariHandoff() {
