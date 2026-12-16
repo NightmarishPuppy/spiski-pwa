@@ -81,9 +81,14 @@ const els = {
   cancelVoice: $('cancelVoice'),
   installBtn: $('installBtn'),
   toast: $('toast'),
-  backupBtn: $('backupBtn'),
-  backupDialog: $('backupDialog'),
-  backupClose: $('backupClose'),
+  settingsBtn: $('settingsBtn'),
+  settingsDialog: $('settingsDialog'),
+  settingsClose: $('settingsClose'),
+  settingsBack: $('settingsBack'),
+  settingsHomeView: $('settingsHomeView'),
+  settingsTitle: $('settingsTitle'),
+  settingsEyebrow: $('settingsEyebrow'),
+  openBackup: $('openBackup'),
   backupMenuView: $('backupMenuView'),
   backupStats: $('backupStats'),
   backupSave: $('backupSave'),
@@ -583,6 +588,7 @@ function submitRaw(raw) {
 // Файл собирается и читается только здесь, на устройстве: сеть не используется.
 
 let pendingBackup = null;
+let settingsView = 'home';
 
 function backupCountsText(counts) {
   return [
@@ -629,26 +635,50 @@ function showBackupError(message) {
   els.backupError.hidden = !message;
 }
 
-function setBackupView(view) {
+function setSettingsView(view) {
+  settingsView = view;
+  const home = view === 'home';
+  const importScreen = view === 'confirm' || view === 'replace';
+  els.settingsHomeView.hidden = !home;
   els.backupMenuView.hidden = view !== 'menu';
-  els.backupImportView.hidden = view === 'menu';
+  els.backupImportView.hidden = !importScreen;
   els.backupChoiceView.hidden = view !== 'confirm';
   els.backupReplaceView.hidden = view !== 'replace';
+  els.settingsBack.hidden = home;
+  els.settingsTitle.textContent = home ? 'Настройки' : 'Резервная копия';
+  els.settingsEyebrow.textContent = home ? 'Приложение «Списки»' : 'Настройки · данные';
   showBackupError('');
 }
 
-function openBackupDialog() {
+function openSettingsDialog() {
   // Открытое окно поверх диктовки не должно приводить к неожиданному добавлению.
   if (listening || recognizer) cancelDictation({ silent: true });
   pendingBackup = null;
   els.backupFile.value = '';
-  fillBackupStats(els.backupStats, state, 'Пока пусто — в файле будут пустые списки.');
-  setBackupView('menu');
-  if (!els.backupDialog.open) els.backupDialog.showModal();
+  setSettingsView('home');
+  if (!els.settingsDialog.open) els.settingsDialog.showModal();
 }
 
-function closeBackupDialog() {
-  if (els.backupDialog.open) els.backupDialog.close();
+function openBackupFromSettings() {
+  pendingBackup = null;
+  els.backupFile.value = '';
+  fillBackupStats(els.backupStats, state, 'Пока пусто — в файле будут пустые списки.');
+  setSettingsView('menu');
+}
+
+function closeSettingsDialog() {
+  if (els.settingsDialog.open) els.settingsDialog.close();
+}
+
+function settingsGoBack() {
+  if (settingsView === 'menu') {
+    setSettingsView('home');
+    return;
+  }
+  // Из подтверждения импорта возвращаемся в меню резервной копии.
+  pendingBackup = null;
+  els.backupFile.value = '';
+  setSettingsView('menu');
 }
 
 function saveBackupFile() {
@@ -667,11 +697,11 @@ function saveBackupFile() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    closeBackupDialog();
+    closeSettingsDialog();
     setStatus(`Файл резервной копии сохранён: ${filename}`, 'good');
   } catch (error) {
     console.warn('Не удалось сохранить резервную копию:', error);
-    setBackupView('menu');
+    setSettingsView('menu');
     showBackupError('Не удалось сохранить файл. Попробуйте ещё раз или откройте приложение в Chrome, Edge или Safari.');
   }
 }
@@ -681,7 +711,7 @@ async function handleBackupFile(file) {
   showBackupError('');
   if (file.size > MAX_BACKUP_CHARS) {
     pendingBackup = null;
-    setBackupView('menu');
+    setSettingsView('menu');
     showBackupError('Файл слишком большой для резервной копии «Списки» — больше 5 МБ. Проверьте, тот ли это файл.');
     return;
   }
@@ -689,18 +719,18 @@ async function handleBackupFile(file) {
   try {
     text = await file.text();
   } catch {
-    if (!els.backupDialog.open) return;
+    if (!els.settingsDialog.open) return;
     pendingBackup = null;
-    setBackupView('menu');
+    setSettingsView('menu');
     showBackupError('Не удалось прочитать файл. Попробуйте ещё раз или выберите другой файл.');
     return;
   }
   // Пока файл читался, окно могли закрыть — тогда ничего не показываем.
-  if (!els.backupDialog.open) return;
+  if (!els.settingsDialog.open) return;
   const result = readBackup(text);
   if (!result.ok) {
     pendingBackup = null;
-    setBackupView('menu');
+    setSettingsView('menu');
     showBackupError(result.error);
     return;
   }
@@ -708,12 +738,12 @@ async function handleBackupFile(file) {
   fillBackupStats(els.backupImportStats, result.backup.data, 'В файле нет записей.');
   const created = formatBackupExportedAt(result.backup.exportedAt);
   els.backupImportMeta.textContent = created ? `Файл создан: ${created}.` : 'Дата создания файла не указана.';
-  setBackupView('confirm');
+  setSettingsView('confirm');
 }
 
 function cancelBackupImport() {
   pendingBackup = null;
-  setBackupView('menu');
+  setSettingsView('menu');
 }
 
 function applyBackupMerge() {
@@ -722,7 +752,7 @@ function applyBackupMerge() {
   const { stats } = result;
   const added = stats.shopping.added + stats.tasks.added + stats.notes.added;
   const changed = stats.shopping.changed + stats.tasks.changed;
-  closeBackupDialog();
+  closeSettingsDialog();
   if (added === 0 && changed === 0) {
     setStatus('В копии нет ничего нового: все её записи уже есть в списках.', '');
     return;
@@ -755,7 +785,7 @@ function showBackupReplaceConfirm() {
   els.backupReplaceWarning.textContent = current.total === 0
     ? `Сейчас списки пусты. В них будут данные из файла: ${backupCountsText(incoming)}.`
     : `Сейчас у вас: ${backupCountsText(current)}. Эти записи будут удалены без возможности отмены. Вместо них будут данные из файла: ${backupCountsText(incoming)}.`;
-  setBackupView('replace');
+  setSettingsView('replace');
 }
 
 function applyBackupReplace() {
@@ -765,7 +795,7 @@ function applyBackupReplace() {
   freshIds.clear();
   saveState();
   renderAll();
-  closeBackupDialog();
+  closeSettingsDialog();
   setStatus(`Списки восстановлены из копии: ${backupCountsText(result.stats)}.`, 'good');
 }
 
@@ -1089,8 +1119,10 @@ els.calendarPref.addEventListener('change', () => {
   setStatus(`События будут добавляться в ${providerLabel(provider)}.`, 'good');
 });
 
-els.backupBtn.addEventListener('click', openBackupDialog);
-els.backupClose.addEventListener('click', closeBackupDialog);
+els.settingsBtn.addEventListener('click', openSettingsDialog);
+els.settingsClose.addEventListener('click', closeSettingsDialog);
+els.settingsBack.addEventListener('click', settingsGoBack);
+els.openBackup.addEventListener('click', openBackupFromSettings);
 els.backupSave.addEventListener('click', saveBackupFile);
 els.backupPick.addEventListener('click', () => els.backupFile.click());
 els.backupFile.addEventListener('change', async () => {
@@ -1106,19 +1138,19 @@ els.backupMerge.addEventListener('click', applyBackupMerge);
 els.backupReplace.addEventListener('click', showBackupReplaceConfirm);
 els.importCancel.addEventListener('click', cancelBackupImport);
 els.backupReplaceYes.addEventListener('click', applyBackupReplace);
-els.backupReplaceBack.addEventListener('click', () => setBackupView('confirm'));
-els.backupDialog.addEventListener('close', () => {
+els.backupReplaceBack.addEventListener('click', () => setSettingsView('confirm'));
+els.settingsDialog.addEventListener('close', () => {
   pendingBackup = null;
   els.backupFile.value = '';
-  setBackupView('menu');
+  setSettingsView('home');
 });
-els.backupDialog.addEventListener('click', (event) => {
+els.settingsDialog.addEventListener('click', (event) => {
   // Клик по затемнённому фону вокруг окна закрывает его.
-  if (event.target !== els.backupDialog) return;
-  const rect = els.backupDialog.getBoundingClientRect();
+  if (event.target !== els.settingsDialog) return;
+  const rect = els.settingsDialog.getBoundingClientRect();
   const inside = event.clientX >= rect.left && event.clientX <= rect.right
     && event.clientY >= rect.top && event.clientY <= rect.bottom;
-  if (!inside) closeBackupDialog();
+  if (!inside) closeSettingsDialog();
 });
 window.addEventListener('resize', updateEntryPlaceholder);
 
