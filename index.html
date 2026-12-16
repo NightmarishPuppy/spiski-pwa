@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Списки — покупки, дела и заметки</title>
+  <meta name="description" content="Умные списки покупок, дел и заметок. Голосовой и текстовый ввод, ссылки на календарь, работа офлайн.">
+  <meta name="theme-color" content="#f4efe6" id="themeColorMeta">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Списки">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-mode="shopping">
+  <div class="backdrop" aria-hidden="true">
+    <span class="blob blob-a"></span>
+    <span class="blob blob-b"></span>
+    <span class="blob blob-c"></span>
+  </div>
+
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none">
+            <rect x="3" y="3" width="42" height="42" rx="14" fill="url(#brandGrad)"/>
+            <path d="M15 16.5h18M15 24h13M15 31.5h9" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+            <circle cx="34" cy="31.5" r="7" fill="#fff"/>
+            <path d="m30.7 31.7 2.1 2.1 4.2-4.5" stroke="#263238" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="brandGrad" x1="5" y1="3" x2="43" y2="45" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#27313B"/><stop offset="1" stop-color="#11161B"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <p class="eyebrow">Личный помощник</p>
+          <h1>Списки</h1>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="topbar-btn backup-btn" id="backupBtn" type="button" aria-haspopup="dialog" aria-controls="backupDialog" title="Резервная копия данных">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Копия</span>
+        </button>
+        <button class="topbar-btn install-btn" id="installBtn" type="button" aria-label="Установить приложение" hidden>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Установить</span>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Разделы">
+      <button class="tab is-active" id="tab-shopping" type="button" role="tab" aria-selected="true" aria-controls="listPanel" data-mode="shopping">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 9h14l-1.2 9.2a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8L5 9Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.5 9 12 4l3.5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="tab-label">Покупки</span>
+        <span class="tab-count" id="count-shopping" hidden>0</span>
+      </button>
+      <button class="tab" id="tab-tasks" type="button" role="tab" aria-selected="false" aria-controls="listPanel" data-mode="tasks" tabindex="-1">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/><path d="m8.4 12.2 2.4 2.4 4.8-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="tab-label">Дела</span>
+        <span class="tab-count" id="count-tasks" hidden>0</span>
+      </button>
+      <button class="tab" id="tab-notes" type="button" role="tab" aria-selected="false" aria-controls="listPanel" data-mode="notes" tabindex="-1">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4.2c-3.4 0-5.8 2.2-5.8 5.2 0 1.9.8 3.1 2.2 4.6.6.6 1 1.4 1.1 2.5h5c.1-1.1.5-1.9 1.1-2.5 1.4-1.5 2.2-2.7 2.2-4.6 0-3-2.4-5.2-5.8-5.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9.8 19.2h4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="tab-label">Заметки</span>
+        <span class="tab-count" id="count-notes" hidden>0</span>
+      </button>
+    </nav>
+
+    <main class="surface">
+      <section id="listPanel" role="tabpanel" aria-labelledby="tab-shopping">
+        <header class="panel-head">
+          <div class="panel-heading">
+            <h2 id="modeTitle">Покупки</h2>
+            <p id="modeSubtitle" class="mode-subtitle"></p>
+          </div>
+          <div class="panel-tools">
+            <label class="calendar-pick" id="calendarControl" hidden>
+              <span>Календарь</span>
+              <select id="calendarPref" aria-label="Куда добавлять события календаря">
+                <option value="auto">Авто</option>
+                <option value="google">Google</option>
+                <option value="apple">Apple</option>
+              </select>
+            </label>
+            <button class="text-btn" id="clearDone" type="button" hidden></button>
+          </div>
+        </header>
+
+        <div class="empty" id="empty" hidden>
+          <div class="empty-art" id="emptyIcon" aria-hidden="true"></div>
+          <h3 id="emptyTitle"></h3>
+          <p id="emptyText"></p>
+        </div>
+        <ul class="items" id="items"></ul>
+      </section>
+    </main>
+
+    <footer class="composer-area">
+      <div class="preview" id="preview" hidden></div>
+      <p class="status" id="status" role="status" aria-live="polite" hidden></p>
+      <form class="composer" id="composer" autocomplete="off">
+        <button class="mic-btn" id="micBtn" type="button" aria-label="Голосовой ввод" title="Голосовой ввод">
+          <svg class="mic-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="9" y="3.5" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.9"/>
+            <path d="M5.8 11.8a6.2 6.2 0 0 0 12.4 0M12 18v2.7M9 20.7h6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+          </svg>
+          <svg class="stop-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.2" fill="currentColor"/></svg>
+        </button>
+        <label class="sr-only" id="entryLabel" for="entry">Добавить в покупки</label>
+        <textarea class="entry" id="entry" rows="1" placeholder="Например: купить масло, хлеб и свёклу" enterkeyhint="done" autocapitalize="sentences" spellcheck="false"></textarea>
+        <button class="send-btn" id="sendBtn" type="submit" aria-label="Добавить" title="Добавить (Enter)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </form>
+      <div class="under-composer">
+        <p class="voice-hint" id="voiceHint"></p>
+        <button class="cancel-voice" id="cancelVoice" type="button" hidden>Отменить</button>
+      </div>
+    </footer>
+  </div>
+
+  <dialog class="sheet" id="backupDialog" aria-labelledby="backupTitle">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div>
+          <p class="sheet-eyebrow">На случай переустановки</p>
+          <h2 id="backupTitle">Резервная копия</h2>
+        </div>
+        <button class="sheet-close" id="backupClose" type="button" aria-label="Закрыть окно резервной копии" title="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+
+      <div id="backupMenuView">
+        <p class="sheet-text">Сохраните покупки, дела и заметки в один файл. Если очистите браузер или переустановите приложение, с его помощью можно вернуть списки.</p>
+        <div class="backup-stats" id="backupStats"></div>
+        <div class="backup-actions">
+          <button class="btn btn-primary" id="backupSave" type="button">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Сохранить файл
+          </button>
+          <button class="btn btn-soft" id="backupPick" type="button">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V6m0 0 4 4m-4-4-4 4M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Загрузить из файла
+          </button>
+        </div>
+        <p class="sheet-note">Файл создаётся на этом устройстве и никуда не отправляется. Внутри он открытым текстом — храните его как личный документ.</p>
+      </div>
+
+      <div id="backupImportView" hidden>
+        <p class="sheet-text">В выбранном файле:</p>
+        <div class="backup-stats" id="backupImportStats"></div>
+        <p class="sheet-note" id="backupImportMeta"></p>
+
+        <div id="backupChoiceView">
+          <p class="sheet-text"><strong>Как добавить эти данные?</strong></p>
+          <div class="backup-choice">
+            <div class="backup-choice-copy">
+              <strong>Добавить к текущим</strong>
+              <span>Новое добавится, совпадающие записи не задвоятся. Ваши текущие списки останутся.</span>
+            </div>
+            <button class="btn btn-soft" id="backupMerge" type="button">Добавить</button>
+          </div>
+          <div class="backup-choice is-danger">
+            <div class="backup-choice-copy">
+              <strong>Заменить всё</strong>
+              <span>Текущие списки удалятся, вместо них будут данные из файла.</span>
+            </div>
+            <button class="btn btn-soft" id="backupReplace" type="button">Заменить…</button>
+          </div>
+          <div class="backup-actions">
+            <button class="btn btn-ghost btn-wide" id="importCancel" type="button">Отмена</button>
+          </div>
+        </div>
+
+        <div id="backupReplaceView" hidden>
+          <p class="sheet-text"><strong>Точно заменить текущие списки?</strong></p>
+          <p class="sheet-text" id="backupReplaceWarning"></p>
+          <div class="backup-actions">
+            <button class="btn btn-danger" id="backupReplaceYes" type="button">Да, заменить</button>
+            <button class="btn btn-soft" id="backupReplaceBack" type="button">Назад</button>
+          </div>
+        </div>
+      </div>
+
+      <p class="backup-error" id="backupError" role="alert" hidden></p>
+    </div>
+    <input type="file" id="backupFile" accept=".json,application/json" hidden>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
