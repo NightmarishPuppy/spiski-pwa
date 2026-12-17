@@ -128,7 +128,23 @@ const els = {
   syncChoiceLocal: $('syncChoiceLocal'),
   syncNow: $('syncNow'),
   syncSignOut: $('syncSignOut'),
-  syncError: $('syncError')
+  syncError: $('syncError'),
+  authWizard: $('authWizard'),
+  authWizardTitle: $('authWizardTitle'),
+  authWizardSpinner: $('authWizardSpinner'),
+  authWizardSuccess: $('authWizardSuccess'),
+  authWizardText: $('authWizardText'),
+  authWizardSteps: $('authWizardSteps'),
+  authWizardCountdown: $('authWizardCountdown'),
+  authWizardChoice: $('authWizardChoice'),
+  authWizardError: $('authWizardError'),
+  authWizardPrimary: $('authWizardPrimary'),
+  authWizardSecondary: $('authWizardSecondary'),
+  authWizardOpenLink: $('authWizardOpenLink'),
+  authWizardCancel: $('authWizardCancel'),
+  wizardChoiceMerge: $('wizardChoiceMerge'),
+  wizardChoiceCloud: $('wizardChoiceCloud'),
+  wizardChoiceLocal: $('wizardChoiceLocal')
 };
 
 const ICONS = {
@@ -953,6 +969,12 @@ let handoffPollToken = 0;
 let handoffBusy = false;
 let handoffPreparing = false;
 let handoffRetryAfter = 0;
+let authWizardOpen = false;
+let authWizardState = 'idle';
+let authWizardError = '';
+let authWizardCountdownTimer = null;
+let authWizardCloseTimer = null;
+let authStateSettled = false;
 
 function isIOSStandalone() {
   const nav = window.navigator || {};
@@ -1022,22 +1044,28 @@ async function completeSafariHandoff(code, data) {
   handoffBusy = true;
   stopHandoffPolling();
   showSyncError('');
-  setSyncStatus('Завершаем вход через Google…', 'busy');
+  if (authWizardOpen) setAuthWizardState('checking');
+  else setSyncStatus('Завершаем вход через Google…', 'busy');
   let succeeded = false;
   try {
     const credential = window.firebase.auth.GoogleAuthProvider.credential(data.idToken);
     await fbAuth.signInWithCredential(credential);
     succeeded = true;
     clearSafariHandoff();
+    if (authWizardOpen && !currentUser) setAuthWizardState('signingIn');
     try { await fbDb.collection('authHandoffs').doc(code).delete(); } catch { /* документ истечёт сам */ }
   } catch (error) {
-    console.warn('Не удалось войти по одноразовому коду из Safari:', error && error.code ? error.code : error);
+    console.warn('Не удалось войти по одноразовому коду из браузера:', error && error.code ? error.code : error);
     clearSafariHandoff();
-    showSyncError('Не удалось завершить вход через Safari. Нажмите кнопку и попробуйте ещё раз.');
-    setSyncStatus('Войти не удалось', 'error');
+    if (authWizardOpen) {
+      setAuthWizardState('error', 'Не удалось завершить вход через Google. Нажмите «Попробовать снова» — мы создадим новую ссылку.');
+    } else {
+      showSyncError('Не удалось завершить вход через браузер. Нажмите кнопку и попробуйте ещё раз.');
+      setSyncStatus('Войти не удалось', 'error');
+    }
   } finally {
     handoffBusy = false;
-    if (!succeeded) renderSyncUi();
+    if (!succeeded && !authWizardOpen) renderSyncUi();
   }
 }
 
@@ -1058,6 +1086,7 @@ async function checkHandoffOnce(code) {
     if (!safariHandoff.docReady) {
       safariHandoff.docReady = true;
       updateSafariLinkUi();
+      if (authWizardOpen && authWizardState === 'preparing') setAuthWizardState('waiting');
     }
     if (data.status === 'ready' && typeof data.idToken === 'string') {
       await completeSafariHandoff(code, data);
@@ -1100,7 +1129,11 @@ function pollHandoffNow() {
 function expireSafariHandoff() {
   clearSafariHandoff();
   if (currentUser) return;
-  showSyncError('Время входа через Safari истекло. Нажмите кнопку ещё раз.');
+  if (authWizardOpen) {
+    setAuthWizardState('expired');
+    return;
+  }
+  showSyncError('Время входа через браузер истекло. Нажмите кнопку ещё раз.');
   setSyncStatus('', '');
   renderSyncUi();
 }
@@ -1109,6 +1142,8 @@ async function restoreSafariHandoff() {
   if (!safariHandoff || !fbDb || currentUser) return;
   if (safariHandoff.expiresAt <= Date.now()) {
     clearSafariHandoff();
+    if (authWizardOpen) setAuthWizardState('expired');
+    else renderSyncUi();
     return;
   }
   const code = safariHandoff.code;
@@ -1124,7 +1159,12 @@ async function restoreSafariHandoff() {
     if (!data) {
       clearSafariHandoff();
       handoffPreparing = false;
-      renderSyncUi();
+      if (authWizardOpen) {
+        setAuthWizardState('expired');
+      } else {
+        showSyncError('Ссылка для входа устарела. Вернитесь в «Списки» и нажмите кнопку входа ещё раз.');
+        renderSyncUi();
+      }
       return;
     }
     handoffPreparing = false;
@@ -1132,16 +1172,23 @@ async function restoreSafariHandoff() {
       await completeSafariHandoff(code, data);
       return;
     }
+    if (authWizardOpen && authWizardState === 'preparing') setAuthWizardState('waiting');
     startHandoffPolling(code);
   } catch (error) {
     handoffPreparing = false;
     if (!safariHandoff || safariHandoff.code !== code) return;
     if (error && error.code === 'permission-denied') {
       clearSafariHandoff();
-      renderSyncUi();
+      if (authWizardOpen) {
+        setAuthWizardState('expired');
+      } else {
+        showSyncError('Ссылка для входа устарела. Вернитесь в «Списки» и нажмите кнопку входа ещё раз.');
+        renderSyncUi();
+      }
       return;
     }
     // Сети нет: при её появлении повторим.
+    if (authWizardOpen && authWizardState === 'preparing' && safariHandoff.docReady) setAuthWizardState('waiting');
     startHandoffPolling(code);
   }
 }
@@ -1177,16 +1224,243 @@ function ensureSafariHandoff() {
     updateSafariLinkUi();
     if (syncStatusKind === 'busy') setSyncStatus('', '');
     startHandoffPolling(code);
+    if (authWizardOpen && authWizardState === 'preparing') setAuthWizardState('waiting');
   }).catch((error) => {
     handoffPreparing = false;
     if (!safariHandoff || safariHandoff.code !== code) return;
-    console.warn('Не удалось подготовить вход через Safari:', error && error.code ? error.code : error);
+    console.warn('Не удалось подготовить вход через браузер:', error && error.code ? error.code : error);
     clearSafariHandoff();
     handoffRetryAfter = Date.now() + 5000;
-    showSyncError('Не удалось подготовить вход через Safari. Проверьте интернет и нажмите кнопку ещё раз.');
-    setSyncStatus('', 'error');
+    if (authWizardOpen) {
+      setAuthWizardState('error', 'Не удалось подготовить ссылку для входа. Проверьте интернет и нажмите «Попробовать снова».');
+    } else {
+      showSyncError('Не удалось подготовить вход через браузер. Проверьте интернет и нажмите кнопку ещё раз.');
+      setSyncStatus('', 'error');
+    }
     updateSafariLinkUi();
   });
+}
+
+// ───────────────────────────── Мастер входа ─────────────────────────────
+// Блокирующие экраны: подготовка → ожидание входа в браузере → проверка → вход →
+// первая синхронизация → «Готово!». Пока мастер открыт, под ним нельзя ничего нажать.
+const AUTH_WIZARD_BUSY_STATES = ['preparing', 'waiting', 'checking', 'signingIn', 'syncing'];
+
+function stopAuthWizardTimers() {
+  if (authWizardCountdownTimer) {
+    clearInterval(authWizardCountdownTimer);
+    authWizardCountdownTimer = null;
+  }
+  if (authWizardCloseTimer) {
+    clearTimeout(authWizardCloseTimer);
+    authWizardCloseTimer = null;
+  }
+}
+
+function updateAuthWizardCountdown() {
+  if (!authWizardOpen || authWizardState !== 'waiting' || !els.authWizardCountdown) return;
+  if (!safariHandoff) {
+    els.authWizardCountdown.textContent = '';
+    return;
+  }
+  const left = Math.max(0, safariHandoff.expiresAt - Date.now());
+  if (left <= 0) {
+    expireSafariHandoff();
+    return;
+  }
+  const total = Math.ceil(left / 1000);
+  const mm = String(Math.floor(total / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  els.authWizardCountdown.textContent = `Код действует ещё ${mm}:${ss}`;
+}
+
+function renderAuthWizard() {
+  if (!els.authWizard) return;
+  const state = authWizardState;
+  els.authWizardSpinner.hidden = !AUTH_WIZARD_BUSY_STATES.includes(state);
+  els.authWizardSuccess.hidden = state !== 'success';
+  els.authWizardSteps.hidden = state !== 'waiting';
+  els.authWizardCountdown.hidden = state !== 'waiting';
+  els.authWizardChoice.hidden = state !== 'choice';
+  els.authWizardError.hidden = state !== 'error';
+  els.authWizardError.textContent = state === 'error' ? authWizardError : '';
+  els.authWizardPrimary.hidden = true;
+  els.authWizardSecondary.hidden = true;
+  els.authWizardOpenLink.hidden = true;
+  els.authWizardCancel.hidden = true;
+  let title = 'Вход';
+  let text = '';
+  switch (state) {
+    case 'preparing':
+      title = 'Готовим вход…';
+      text = 'Создаём одноразовую защищённую ссылку. Секунду…';
+      els.authWizardCancel.hidden = false;
+      break;
+    case 'waiting': {
+      title = 'Вход в браузере';
+      text = 'Выберите Google-аккаунт в открывшемся окне. Затем просто вернитесь в «Списки» — вход завершится сам.';
+      const ready = Boolean(safariHandoff && safariHandoff.docReady && safariHandoff.expiresAt > Date.now());
+      els.authWizardOpenLink.hidden = !ready;
+      if (ready) els.authWizardOpenLink.setAttribute('href', safariHelperUrl(safariHandoff.code));
+      els.authWizardSecondary.hidden = false;
+      els.authWizardCancel.hidden = false;
+      break;
+    }
+    case 'checking':
+      title = 'Проверяем вход…';
+      text = 'Получили ответ от Google. Завершаем вход…';
+      break;
+    case 'signingIn':
+      title = 'Входим в аккаунт…';
+      text = 'Осталось несколько секунд.';
+      break;
+    case 'syncing':
+      title = 'Загружаем ваши списки…';
+      text = 'Это первая синхронизация. Пожалуйста, не закрывайте приложение.';
+      break;
+    case 'choice':
+      title = 'В облаке уже есть списки';
+      text = 'Выберите, что сделать с данными на этом устройстве. Это нужно сделать один раз.';
+      break;
+    case 'success': {
+      title = 'Готово!';
+      const name = currentUser ? (currentUser.displayName || currentUser.email || 'Google-аккаунт') : 'Google-аккаунт';
+      text = `Вы вошли как ${name}. Списки синхронизированы.`;
+      els.authWizardPrimary.hidden = false;
+      els.authWizardPrimary.textContent = 'Продолжить';
+      break;
+    }
+    case 'expired':
+      title = 'Срок кода истёк';
+      text = 'Одноразовая ссылка больше не действует. Нажмите «Начать заново» — создадим новую.';
+      els.authWizardPrimary.hidden = false;
+      els.authWizardPrimary.textContent = 'Начать заново';
+      els.authWizardCancel.hidden = false;
+      break;
+    case 'error':
+      title = 'Не удалось войти';
+      text = currentUser ? 'Вход выполнен, но синхронизация не завершилась. Проверьте интернет и попробуйте ещё раз.' : 'Попробуйте ещё раз — мы создадим новую ссылку.';
+      els.authWizardPrimary.hidden = false;
+      els.authWizardPrimary.textContent = currentUser ? 'Повторить синхронизацию' : 'Попробовать снова';
+      els.authWizardCancel.hidden = false;
+      break;
+    default:
+      break;
+  }
+  els.authWizardTitle.textContent = title;
+  els.authWizardText.textContent = text;
+  els.authWizardCancel.textContent = state === 'expired' || state === 'error' ? 'Закрыть' : 'Отменить';
+  if (state === 'waiting') updateAuthWizardCountdown();
+}
+
+function setAuthWizardState(state, errorText = '') {
+  authWizardError = errorText || '';
+  const previous = authWizardState;
+  authWizardState = state;
+  if (state === 'waiting') {
+    if (!authWizardCountdownTimer) authWizardCountdownTimer = setInterval(updateAuthWizardCountdown, 1000);
+  } else if (authWizardCountdownTimer) {
+    clearInterval(authWizardCountdownTimer);
+    authWizardCountdownTimer = null;
+  }
+  if (state === 'success' && previous !== 'success') {
+    if (authWizardCloseTimer) clearTimeout(authWizardCloseTimer);
+    authWizardCloseTimer = setTimeout(() => {
+      authWizardCloseTimer = null;
+      finishAuthWizardSuccess();
+    }, 5000);
+  } else if (state !== 'success' && authWizardCloseTimer) {
+    clearTimeout(authWizardCloseTimer);
+    authWizardCloseTimer = null;
+  }
+  renderAuthWizard();
+}
+
+function closeAuthWizard() {
+  stopAuthWizardTimers();
+  authWizardOpen = false;
+  authWizardState = 'idle';
+  authWizardError = '';
+  if (els.authWizard && els.authWizard.open) els.authWizard.close();
+}
+
+function startSafariAuthWizard() {
+  if (!fbDb || !firebaseReady || currentUser || authWizardOpen) return;
+  authWizardOpen = true;
+  authWizardError = '';
+  try {
+    if (!els.authWizard.open) els.authWizard.showModal();
+  } catch (error) {
+    if (els.authWizard) els.authWizard.setAttribute('open', '');
+  }
+  if (safariHandoff && safariHandoff.docReady && safariHandoff.expiresAt > Date.now() + 2000) {
+    setAuthWizardState('waiting');
+    if (!handoffPollTimer) startHandoffPolling(safariHandoff.code);
+  } else {
+    setAuthWizardState('preparing');
+    ensureSafariHandoff();
+  }
+}
+
+function restartSafariAuthWizard() {
+  if (!fbDb || !firebaseReady || currentUser) return;
+  const oldCode = safariHandoff && safariHandoff.code;
+  clearSafariHandoff();
+  handoffRetryAfter = 0;
+  if (oldCode) {
+    try { fbDb.collection('authHandoffs').doc(oldCode).delete().catch(() => {}); } catch { /* не критично */ }
+  }
+  if (!authWizardOpen) {
+    startSafariAuthWizard();
+    return;
+  }
+  setAuthWizardState('preparing');
+  ensureSafariHandoff();
+}
+
+function retryAuthWizard() {
+  if (currentUser) {
+    setAuthWizardState('syncing');
+    startCloudSync(currentUser);
+  } else {
+    restartSafariAuthWizard();
+  }
+}
+
+function finishAuthWizardSuccess() {
+  if (!authWizardOpen) return;
+  const name = currentUser ? (currentUser.displayName || currentUser.email || 'Google-аккаунт') : '';
+  closeAuthWizard();
+  closeSettingsDialog();
+  if (name) showToast(`Вы вошли как ${name}. Списки синхронизированы.`);
+}
+
+function canCancelAuthWizard() {
+  return authWizardOpen && ['preparing', 'waiting', 'error', 'expired'].includes(authWizardState);
+}
+
+function cancelAuthWizard() {
+  if (!canCancelAuthWizard()) return;
+  const signedIn = Boolean(currentUser);
+  const code = safariHandoff && safariHandoff.code;
+  closeAuthWizard();
+  if (!signedIn) {
+    clearSafariHandoff();
+    if (code) {
+      try { fbDb.collection('authHandoffs').doc(code).delete().catch(() => {}); } catch { /* не критично */ }
+    }
+    showSyncError('Вход отменён. Можно попробовать снова.');
+    setSyncStatus('', '');
+    renderSyncUi();
+  } else {
+    renderSyncUi();
+  }
+}
+
+function resolveAuthWizardChoice(kind) {
+  if (!authWizardOpen || authWizardState !== 'choice' || !pendingSyncChoice || authBusy) return;
+  setAuthWizardState('syncing');
+  resolveSyncChoice(kind);
 }
 
 function renderSyncUi() {
@@ -1200,7 +1474,7 @@ function renderSyncUi() {
   els.safariSignInLink.hidden = !safariMode;
   els.safariHandoffNote.hidden = !safariMode;
   if (!signedIn) {
-    if (safariMode && firebaseReady && !authBusy && !handoffBusy && !handoffPreparing && Date.now() >= handoffRetryAfter) {
+    if (safariMode && firebaseReady && authStateSettled && !authBusy && !handoffBusy && !handoffPreparing && !authWizardOpen && Date.now() >= handoffRetryAfter) {
       ensureSafariHandoff();
     }
     updateSafariLinkUi();
@@ -1442,6 +1716,7 @@ async function applySyncChoice(kind) {
     else if (kind === 'local') setSyncStatus('Данные этого устройства загружены в облако', 'ok');
     else setSyncStatus('Списки объединены и синхронизированы', 'ok');
     showSyncError('');
+    if (authWizardOpen) setAuthWizardState('success');
   } catch (error) {
     if (generation === syncGeneration) {
       console.warn('Не удалось завершить первичную синхронизацию:', error && error.code ? error.code : error);
@@ -1452,6 +1727,7 @@ async function applySyncChoice(kind) {
         setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
         showSyncError(friendlySyncError(error));
       }
+      if (authWizardOpen) setAuthWizardState('error', friendlySyncError(error));
     }
   } finally {
     renderSyncUi();
@@ -1480,12 +1756,16 @@ async function startCloudSync(user) {
   try {
     const remote = await fetchRemoteSnapshot(user.uid);
     if (generation !== syncGeneration || !currentUser || currentUser.uid !== user.uid) return;
+    const choice = { remote, uid: user.uid, generation };
     if (countRemoteItems(remote) > 0 && countLocalItems() > 0) {
-      pendingSyncChoice = { remote, uid: user.uid, generation };
+      pendingSyncChoice = choice;
       setSyncStatus('В облаке уже есть списки — выберите, что с ними сделать.', '');
       renderSyncUi();
+      if (authWizardOpen) setAuthWizardState('choice');
       return;
     }
+    // Нет конфликта (одна из сторон пуста) — сразу объединяем без вопроса.
+    pendingSyncChoice = choice;
     await applySyncChoice('merge');
   } catch (error) {
     if (generation !== syncGeneration) return;
@@ -1497,6 +1777,7 @@ async function startCloudSync(user) {
       setSyncStatus('Не удалось связаться с облаком. Проверьте интернет и нажмите «Синхронизировать».', 'error');
       showSyncError(friendlySyncError(error));
     }
+    if (authWizardOpen) setAuthWizardState('error', friendlySyncError(error));
   }
 }
 
@@ -1527,6 +1808,8 @@ async function syncNow() {
 }
 
 function handleAuthStateChanged(user) {
+  const initial = !authStateSettled;
+  authStateSettled = true;
   if (user) {
     if (safariHandoff) clearSafariHandoff();
     if (currentUser && currentUser.uid === user.uid) {
@@ -1535,9 +1818,11 @@ function handleAuthStateChanged(user) {
       return;
     }
     currentUser = user;
+    if (authWizardOpen) setAuthWizardState('syncing');
     renderSyncUi();
     startCloudSync(user);
   } else {
+    const hadStoredHandoff = Boolean(safariHandoff);
     syncGeneration++;
     detachSyncListeners();
     currentUser = null;
@@ -1546,6 +1831,10 @@ function handleAuthStateChanged(user) {
     syncStatusKind = '';
     showSyncError('');
     renderSyncUi();
+    if (initial && hadStoredHandoff) {
+      if (isIOSStandalone()) startSafariAuthWizard();
+      else restoreSafariHandoff();
+    }
   }
 }
 
@@ -1580,6 +1869,7 @@ async function signInWithGoogle() {
 
 async function signOutFromSync() {
   if (!fbAuth || authBusy) return;
+  clearSafariHandoff();
   authBusy = true;
   renderSyncUi();
   showSyncError('');
@@ -1608,7 +1898,6 @@ function initFirebase() {
         showSyncError(friendlyAuthError(error));
       }
     });
-    if (safariHandoff) restoreSafariHandoff();
   } catch (error) {
     firebaseReady = false;
     console.warn('Firebase не инициализирован:', error && error.message ? error.message : error);
@@ -1974,7 +2263,7 @@ els.settingsDialog.addEventListener('click', (event) => {
 
 els.googleSignIn.addEventListener('click', signInWithGoogle);
 els.safariSignInLink.addEventListener('click', (event) => {
-  if (!firebaseReady || authBusy || handoffBusy) {
+  if (!firebaseReady || authBusy || handoffBusy || currentUser) {
     event.preventDefault();
     return;
   }
@@ -1984,13 +2273,27 @@ els.safariSignInLink.addEventListener('click', (event) => {
   }
   if (!safariHandoff || !safariHandoff.docReady) {
     event.preventDefault();
-    if (safariHandoff && !safariHandoff.docReady) {
-      setSyncStatus('Готовим вход через Safari…', 'busy');
-      renderSyncStatus();
-    }
+    startSafariAuthWizard();
     return;
   }
-  updateSafariLinkUi();
+  // Ссылка готова: открываем блокирующий экран ожидания и даём якорю открыть браузер.
+  startSafariAuthWizard();
+});
+els.authWizardPrimary.addEventListener('click', () => {
+  if (authWizardState === 'success') finishAuthWizardSuccess();
+  else if (authWizardState === 'expired') restartSafariAuthWizard();
+  else if (authWizardState === 'error') retryAuthWizard();
+});
+els.authWizardSecondary.addEventListener('click', restartSafariAuthWizard);
+els.authWizardCancel.addEventListener('click', cancelAuthWizard);
+els.wizardChoiceMerge.addEventListener('click', () => resolveAuthWizardChoice('merge'));
+els.wizardChoiceCloud.addEventListener('click', () => resolveAuthWizardChoice('cloud'));
+els.wizardChoiceLocal.addEventListener('click', () => resolveAuthWizardChoice('local'));
+els.authWizard.addEventListener('cancel', (event) => {
+  // Закрытие по Esc: не даём случайно бросить вход посреди операции.
+  event.preventDefault();
+  if (authWizardState === 'success') finishAuthWizardSuccess();
+  else if (canCancelAuthWizard()) cancelAuthWizard();
 });
 els.syncChoiceMerge.addEventListener('click', () => resolveSyncChoice('merge'));
 els.syncChoiceCloud.addEventListener('click', () => resolveSyncChoice('cloud'));

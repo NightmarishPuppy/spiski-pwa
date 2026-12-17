@@ -273,6 +273,55 @@
     <input type="file" id="backupFile" accept=".json,application/json" hidden>
   </dialog>
 
+  <!-- Пошаговый мастер входа: блокирует экран, пока идёт вход и первая синхронизация. -->
+  <dialog class="wizard" id="authWizard" aria-labelledby="authWizardTitle">
+    <div class="wizard-inner">
+      <p class="sheet-eyebrow">Списки · синхронизация</p>
+      <h2 id="authWizardTitle">Вход</h2>
+      <div class="wizard-badge" aria-hidden="true">
+        <span class="wizard-spinner" id="authWizardSpinner" hidden></span>
+        <span class="wizard-success" id="authWizardSuccess" hidden>✓</span>
+      </div>
+      <p class="wizard-text" id="authWizardText"></p>
+      <ol class="wizard-steps" id="authWizardSteps" hidden>
+        <li>В браузере нажмите <strong>«Продолжить с Google»</strong>.</li>
+        <li>Если Google просит пароль — нажмите вверху справа значок <strong>«Открыть в браузере»</strong> (кружок с компасом).</li>
+        <li>Выберите аккаунт и вернитесь в «Списки» — мы проверим всё сами.</li>
+      </ol>
+      <p class="wizard-countdown" id="authWizardCountdown" hidden></p>
+      <div class="wizard-choice" id="authWizardChoice" hidden>
+        <div class="backup-choice">
+          <div class="backup-choice-copy">
+            <strong>Объединить</strong>
+            <span>Рекомендуется: списки сложатся, совпадения не задвоятся.</span>
+          </div>
+          <button class="btn btn-primary" id="wizardChoiceMerge" type="button">Объединить</button>
+        </div>
+        <div class="backup-choice">
+          <div class="backup-choice-copy">
+            <strong>Взять из облака</strong>
+            <span>Списки на этом устройстве заменятся облачными.</span>
+          </div>
+          <button class="btn btn-soft" id="wizardChoiceCloud" type="button">Из облака</button>
+        </div>
+        <div class="backup-choice">
+          <div class="backup-choice-copy">
+            <strong>Загрузить с устройства</strong>
+            <span>Списки в облаке заменятся данными с этого устройства.</span>
+          </div>
+          <button class="btn btn-soft" id="wizardChoiceLocal" type="button">Из устройства</button>
+        </div>
+      </div>
+      <p class="backup-error" id="authWizardError" role="alert" hidden></p>
+      <div class="wizard-actions">
+        <button class="btn btn-primary btn-wide" id="authWizardPrimary" type="button" hidden></button>
+        <a class="btn btn-primary btn-wide" id="authWizardOpenLink" href="#" target="_blank" rel="noopener" hidden>Открыть браузер ещё раз</a>
+        <button class="btn btn-soft btn-wide" id="authWizardSecondary" type="button" hidden>Начать заново</button>
+        <button class="btn btn-ghost btn-wide" id="authWizardCancel" type="button" hidden>Отменить</button>
+      </div>
+    </div>
+  </dialog>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="src/vendor/firebase-app-compat.js"></script>
   <script src="src/vendor/firebase-auth-compat.js"></script>
