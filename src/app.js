@@ -14,6 +14,8 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 // ───────────────────────────── Константы и состояние ─────────────────────────────
 
 const STORAGE_KEY = 'spiski-pwa.state.v1';
+const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
+const APP_VERSION = '0.5.4';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -129,6 +131,10 @@ const els = {
   syncNow: $('syncNow'),
   syncSignOut: $('syncSignOut'),
   syncError: $('syncError'),
+  syncLast: $('syncLast'),
+  checkUpdateBtn: $('checkUpdateBtn'),
+  appVersionLabel: $('appVersionLabel'),
+  updateStatus: $('updateStatus'),
   authWizard: $('authWizard'),
   authWizardTitle: $('authWizardTitle'),
   authWizardSpinner: $('authWizardSpinner'),
@@ -885,6 +891,10 @@ let pendingSyncChoice = null;
 let syncFlushTimer = null;
 let syncFlushQueued = false;
 let syncFlushing = false;
+let syncNowBusy = false;
+let lastSyncAt = loadLastSyncAt();
+let swRegistration = null;
+let updateCheckBusy = false;
 
 function emptyRemoteSnapshot() {
   return { shopping: [], tasks: [], notes: [], prefs: null };
@@ -934,6 +944,57 @@ function friendlySyncError(error) {
     default:
       return 'Не удалось связаться с облаком. Проверьте интернет и попробуйте ещё раз.';
   }
+}
+
+function loadLastSyncAt() {
+  try {
+    const value = Number(localStorage.getItem(LAST_SYNC_KEY));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  } catch { return 0; }
+}
+
+function saveLastSyncAt(value) {
+  try {
+    if (value) localStorage.setItem(LAST_SYNC_KEY, String(value));
+    else localStorage.removeItem(LAST_SYNC_KEY);
+  } catch { /* localStorage недоступен */ }
+}
+
+function formatClock(ms) {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((v) => String(v).padStart(2, '0')).join(':');
+}
+
+function formatLastSyncTime(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dateStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const daysAgo = Math.round((dayStart - dateStart) / 86400000);
+  let day;
+  if (daysAgo === 0) day = 'сегодня';
+  else if (daysAgo === 1) day = 'вчера';
+  else day = `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}${d.getFullYear() !== now.getFullYear() ? ' ' + d.getFullYear() : ''}`;
+  return `${day}, ${formatClock(ms)}`;
+}
+
+function renderLastSync() {
+  if (!els.syncLast) return;
+  if (!currentUser) {
+    els.syncLast.hidden = true;
+    els.syncLast.textContent = '';
+    return;
+  }
+  els.syncLast.hidden = false;
+  els.syncLast.textContent = lastSyncAt
+    ? `Последняя успешная синхронизация: ${formatLastSyncTime(lastSyncAt)}`
+    : 'Синхронизация ещё не выполнялась.';
+}
+
+function markSyncSuccess() {
+  lastSyncAt = Date.now();
+  saveLastSyncAt(lastSyncAt);
+  renderLastSync();
 }
 
 function setSyncStatus(message, kind = '') {
@@ -1480,6 +1541,7 @@ function renderSyncUi() {
     updateSafariLinkUi();
     showSyncError(syncErrorText);
     renderSyncStatus();
+    renderLastSync();
     return;
   }
   updateSafariLinkUi();
@@ -1492,10 +1554,12 @@ function renderSyncUi() {
   const choosing = Boolean(pendingSyncChoice);
   els.syncChoice.hidden = !choosing;
   els.syncActions.hidden = choosing;
-  els.syncNow.disabled = authBusy || choosing;
+  els.syncNow.disabled = authBusy || choosing || syncNowBusy;
+  els.syncNow.textContent = syncNowBusy ? 'Синхронизируем…' : 'Синхронизировать';
   els.syncSignOut.disabled = authBusy;
   showSyncError(syncErrorText);
   renderSyncStatus();
+  renderLastSync();
 }
 
 function docsToRemote(collection, snapshot) {
@@ -1655,6 +1719,7 @@ async function flushCloud() {
   const generation = syncGeneration;
   const uid = currentUser.uid;
   syncFlushing = true;
+  setSyncStatus('Синхронизируем изменения…', 'busy');
   try {
     const snapshot = {
       shopping: remoteCache.shopping,
@@ -1667,7 +1732,8 @@ async function flushCloud() {
     if (JSON.stringify(result.state) !== JSON.stringify(state)) adoptLocalState(result.state);
     if (result.pushes.length) await writePushes(uid, result.pushes);
     if (generation !== syncGeneration) return;
-    setSyncStatus('Синхронизировано', 'ok');
+    setSyncStatus(`Синхронизировано в ${formatClock(Date.now())}`, 'ok');
+    markSyncSuccess();
     showSyncError('');
   } catch (error) {
     if (generation === syncGeneration) {
@@ -1694,7 +1760,7 @@ async function applySyncChoice(kind) {
   const { remote, uid, generation } = choice;
   pendingSyncChoice = null;
   showSyncError('');
-  setSyncStatus('Синхронизация…', 'busy');
+  setSyncStatus('Синхронизируем списки…', 'busy');
   renderSyncUi();
   try {
     if (kind === 'cloud') {
@@ -1712,9 +1778,10 @@ async function applySyncChoice(kind) {
     }
     if (generation !== syncGeneration || !currentUser || currentUser.uid !== uid) return;
     attachSyncListeners(uid, generation);
-    if (kind === 'cloud') setSyncStatus('Данные взяты из облака', 'ok');
-    else if (kind === 'local') setSyncStatus('Данные этого устройства загружены в облако', 'ok');
-    else setSyncStatus('Списки объединены и синхронизированы', 'ok');
+    if (kind === 'cloud') setSyncStatus(`Данные взяты из облака в ${formatClock(Date.now())}`, 'ok');
+    else if (kind === 'local') setSyncStatus(`Данные этого устройства загружены в облако в ${formatClock(Date.now())}`, 'ok');
+    else setSyncStatus(`Списки объединены и синхронизированы в ${formatClock(Date.now())}`, 'ok');
+    markSyncSuccess();
     showSyncError('');
     if (authWizardOpen) setAuthWizardState('success');
   } catch (error) {
@@ -1782,14 +1849,16 @@ async function startCloudSync(user) {
 }
 
 async function syncNow() {
-  if (!currentUser || !fbDb || authBusy || pendingSyncChoice) return;
+  if (!currentUser || !fbDb || authBusy || pendingSyncChoice || syncNowBusy) return;
   const uid = currentUser.uid;
   const generation = syncGeneration;
+  syncNowBusy = true;
   showSyncError('');
-  setSyncStatus('Синхронизация…', 'busy');
+  setSyncStatus('Проверяем облако…', 'busy');
   renderSyncUi();
   try {
     if (!syncUnsubs.length) {
+      setSyncStatus('Подключаемся к облаку…', 'busy');
       attachSyncListeners(uid, generation);
       return;
     }
@@ -1798,12 +1867,16 @@ async function syncNow() {
     remoteCache = remote;
     remoteReady = new Set([...SYNC_COLLECTIONS, 'prefs']);
     syncListenersReady = true;
+    setSyncStatus('Сверяем изменения…', 'busy');
     await flushCloud();
   } catch (error) {
     if (generation !== syncGeneration) return;
     console.warn('Синхронизация не удалась:', error && error.code ? error.code : error);
     setSyncStatus('Не удалось синхронизировать. Проверьте интернет и попробуйте ещё раз.', 'error');
     showSyncError(friendlySyncError(error));
+  } finally {
+    syncNowBusy = false;
+    renderSyncUi();
   }
 }
 
@@ -1827,6 +1900,11 @@ function handleAuthStateChanged(user) {
     detachSyncListeners();
     currentUser = null;
     authBusy = false;
+    syncNowBusy = false;
+    if (!initial) {
+      lastSyncAt = 0;
+      saveLastSyncAt(0);
+    }
     syncStatusText = '';
     syncStatusKind = '';
     showSyncError('');
@@ -1904,6 +1982,49 @@ function initFirebase() {
     showSyncError('Синхронизация сейчас недоступна: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.');
   }
   renderSyncUi();
+}
+
+function setUpdateStatus(message, kind = '') {
+  if (!els.updateStatus) return;
+  els.updateStatus.textContent = message || '';
+  els.updateStatus.hidden = !message;
+  els.updateStatus.className = 'settings-hint' + (kind ? ` is-${kind}` : '');
+}
+
+async function checkForAppUpdate() {
+  if (updateCheckBusy) return;
+  updateCheckBusy = true;
+  els.checkUpdateBtn.disabled = true;
+  setUpdateStatus('Проверяем обновления…', 'busy');
+  try {
+    let latest = '';
+    try {
+      const response = await fetch(`./sw.js?check=${Date.now()}`, { cache: 'no-store' });
+      if (response.ok) {
+        const text = await response.text();
+        const match = text.match(/spiski-shell-v([0-9][0-9.]*)/);
+        if (match) latest = match[1];
+      }
+    } catch { /* покажем ошибку ниже */ }
+    if (!latest) {
+      setUpdateStatus('Не удалось проверить обновления. Проверьте интернет и попробуйте ещё раз.', 'error');
+      return;
+    }
+    if (latest === APP_VERSION) {
+      setUpdateStatus(`У вас последняя версия ${APP_VERSION}.`, 'ok');
+      return;
+    }
+    setUpdateStatus(`Найдена версия ${latest}. Обновляем приложение…`, 'busy');
+    try {
+      const reg = swRegistration || (navigator.serviceWorker ? await navigator.serviceWorker.getRegistration() : null);
+      if (reg) await reg.update();
+    } catch { /* всё равно перезагрузим — свежие файлы придут по сети */ }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    window.location.reload();
+  } finally {
+    updateCheckBusy = false;
+    els.checkUpdateBtn.disabled = false;
+  }
 }
 
 // ───────────────────────────── Превью распознавания и поле ввода ─────────────────────────────
@@ -2262,6 +2383,7 @@ els.settingsDialog.addEventListener('click', (event) => {
 });
 
 els.googleSignIn.addEventListener('click', signInWithGoogle);
+els.checkUpdateBtn.addEventListener('click', checkForAppUpdate);
 els.safariSignInLink.addEventListener('click', (event) => {
   if (!firebaseReady || authBusy || handoffBusy || currentUser) {
     event.preventDefault();
@@ -2348,6 +2470,7 @@ window.addEventListener('appinstalled', () => {
 els.entry.value = drafts[state.activeTab] || '';
 els.entry.readOnly = false;
 if (!SpeechRecognitionCtor) els.micBtn.classList.add('is-unsupported');
+els.appVersionLabel.textContent = `Версия ${APP_VERSION}`;
 renderAll();
 autoGrow();
 updateComposerPreview();
@@ -2359,7 +2482,9 @@ if (!storageAvailable) {
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch((error) => {
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      swRegistration = reg;
+    }).catch((error) => {
       console.warn('Service worker не зарегистрирован:', error);
     });
   });

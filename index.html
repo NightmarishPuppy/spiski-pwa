@@ -183,6 +183,7 @@
               </span>
             </div>
             <p class="sync-status" id="syncStatus" role="status" aria-live="polite"></p>
+            <p class="sync-last" id="syncLast" role="status" aria-live="polite"></p>
             <div id="syncChoice" hidden>
               <p class="sheet-text"><strong>В облаке уже есть списки.</strong> Что сделать с данными на этом устройстве?</p>
               <div class="backup-choice">
@@ -213,6 +214,20 @@
             </div>
           </div>
           <p class="backup-error" id="syncError" role="alert" hidden></p>
+        </section>
+        <section class="settings-section" aria-labelledby="settingsAppHeading">
+          <h3 class="settings-heading" id="settingsAppHeading">Приложение</h3>
+          <button class="settings-row" id="checkUpdateBtn" type="button">
+            <span class="settings-row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.4h-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="settings-row-copy">
+              <strong>Проверить обновления</strong>
+              <span id="appVersionLabel">Версия приложения</span>
+            </span>
+            <svg class="settings-row-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <p class="settings-hint" id="updateStatus" role="status" aria-live="polite" hidden></p>
         </section>
       </div>
 

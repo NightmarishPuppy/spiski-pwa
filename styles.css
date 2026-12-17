@@ -402,6 +402,9 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .settings-row-copy span { font-size: 12px; line-height: 1.4; color: var(--muted); }
 .settings-row-go { flex: none; width: 18px; height: 18px; color: var(--muted); opacity: 0.7; }
 .settings-hint { margin: 8px 2px 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.settings-hint.is-ok { color: var(--accent-ink); }
+.settings-hint.is-error { color: #8f392c; }
+.settings-hint.is-busy { color: var(--ink-soft); }
 .settings-placeholder {
   margin: 0; padding: 12px 14px; border-radius: 16px;
   background: rgba(32, 39, 45, 0.045); color: var(--muted);
@@ -423,6 +426,7 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .sync-status.is-ok { color: var(--accent-ink); }
 .sync-status.is-error { color: #8f392c; }
 .sync-status.is-busy { color: var(--ink-soft); }
+.sync-last { margin: 4px 2px 0; min-height: 16px; font-size: 12px; line-height: 1.45; color: var(--muted); }
 #syncChoice { margin-top: 2px; }
 #syncChoice .sheet-text { margin-top: 10px; }
 .btn:disabled { opacity: 0.55; cursor: default; transform: none; }
