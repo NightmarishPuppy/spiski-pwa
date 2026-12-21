@@ -15,7 +15,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.6.2';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -28,7 +28,7 @@ const CONFIG = {
     shortPlaceholder: 'Например: масло, хлеб',
     entryLabel: 'Добавить в покупки',
     hint: 'Текст или голос. Пауза, запятая и союз «и» разделяют покупки на отдельные пункты.',
-    listeningHint: 'Говорите список. Пауза разделит продукты. Нажмите квадрат, чтобы остановить: текст останется в поле — проверьте и исправьте.',
+    listeningHint: 'Говорите список. Пауза разделит продукты. Текст добавится к уже написанному в месте курсора. Квадрат — остановить и проверить.',
     clearLabel: 'Убрать купленное',
     icon: 'basket'
   },
@@ -40,7 +40,7 @@ const CONFIG = {
     shortPlaceholder: 'Например: позвонить маме',
     entryLabel: 'Добавить дело',
     hint: 'Назовите дело и время — появится ссылка в Google или Apple Календарь. Для Apple на iPad, для Windows и Android — Google.',
-    listeningHint: 'Говорите дело. Можно сделать паузу перед временем. Нажмите квадрат, чтобы остановить: текст останется в поле — проверьте и исправьте.',
+    listeningHint: 'Говорите дело. Можно сделать паузу перед временем. Текст добавится к уже написанному в месте курсора. Квадрат — остановить и проверить.',
     clearLabel: 'Убрать выполненные',
     icon: 'task'
   },
@@ -52,7 +52,7 @@ const CONFIG = {
     shortPlaceholder: 'Запишите мысль…',
     entryLabel: 'Добавить заметку',
     hint: 'Мысль сохраняется целиком. Shift+Enter — новая строка. Данные остаются только на этом устройстве.',
-    listeningHint: 'Говорите мысль. Нажмите квадрат, чтобы остановить: текст останется в поле — проверьте и исправьте.',
+    listeningHint: 'Говорите мысль. Текст добавится к уже написанному в месте курсора. Квадрат — остановить и проверить.',
     icon: 'note'
   }
 };
@@ -2237,6 +2237,19 @@ let interimText = '';
 let speechError = '';
 let discarding = false;
 let draftBeforeListening = '';
+let dictationPrefix = '';
+let dictationSuffix = '';
+
+function composeDictation(transcript) {
+  if (!transcript) return dictationPrefix + dictationSuffix;
+  const mode = state.activeTab;
+  const sep = mode === 'notes' ? ' ' : '\n';
+  let before = dictationPrefix;
+  if (before && (mode === 'notes' ? !/\s$/.test(before) : !/\n$/.test(before))) before += sep;
+  let after = dictationSuffix;
+  if (after && (mode === 'notes' ? !/^\s/.test(after) : !/^\n/.test(after))) after = sep + after;
+  return before + transcript + after;
+}
 
 function currentTranscript() {
   return [...finalPieces, interimText].filter(Boolean).join('\n').trim();
@@ -2280,6 +2293,8 @@ function resetDictationState({ restoreDraft = false } = {}) {
   interimText = '';
   speechError = '';
   discarding = false;
+  dictationPrefix = '';
+  dictationSuffix = '';
   els.entry.readOnly = false;
   updateListeningUi();
   if (restoreDraft) {
@@ -2298,7 +2313,15 @@ function startListening() {
     return;
   }
   setStatus('');
-  draftBeforeListening = els.entry.value;
+  const baseValue = els.entry.value;
+  draftBeforeListening = baseValue;
+  let insertStart = Number.isFinite(els.entry.selectionStart) ? els.entry.selectionStart : baseValue.length;
+  let insertEnd = Number.isFinite(els.entry.selectionEnd) ? els.entry.selectionEnd : insertStart;
+  if (insertStart > insertEnd) [insertStart, insertEnd] = [insertEnd, insertStart];
+  insertStart = Math.max(0, Math.min(baseValue.length, insertStart));
+  insertEnd = Math.max(insertStart, Math.min(baseValue.length, insertEnd));
+  dictationPrefix = baseValue.slice(0, insertStart);
+  dictationSuffix = baseValue.slice(insertEnd);
   finalPieces = [];
   finalizedIndices = new Set();
   interimText = '';
@@ -2337,9 +2360,10 @@ function startListening() {
     }
     interimText = interim.trim();
     const transcript = currentTranscript();
-    els.entry.value = transcript;
+    const nextValue = composeDictation(transcript);
+    els.entry.value = nextValue;
     autoGrow();
-    updateComposerPreview(transcript);
+    updateComposerPreview(nextValue);
     els.entry.scrollTop = els.entry.scrollHeight;
   };
 
@@ -2353,6 +2377,7 @@ function startListening() {
   rec.onend = () => {
     if (recognizer !== rec) return;
     const transcript = currentTranscript();
+    const composed = transcript ? composeDictation(transcript) : els.entry.value;
     const error = speechError;
     const wasDiscarding = discarding;
     resetDictationState({ restoreDraft: wasDiscarding });
@@ -2360,10 +2385,10 @@ function startListening() {
     if (transcript) {
       // Не отправляем распознанное автоматически: оставляем в поле, чтобы можно было
       // проверить и исправить текст с клавиатуры, а затем нажать «Добавить» или Enter.
-      els.entry.value = transcript;
-      drafts[state.activeTab] = transcript;
+      els.entry.value = composed;
+      drafts[state.activeTab] = composed;
       autoGrow();
-      updateComposerPreview(transcript);
+      updateComposerPreview(composed);
     }
     if (error) {
       setStatus(error, 'error');
