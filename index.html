@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Списки — покупки, дела и заметки</title>
   <meta name="description" content="Умные списки покупок, дел и заметок. Голосовой и текстовый ввод, ссылки на календарь, работа офлайн.">
-  <meta name="theme-color" content="#f4efe6" id="themeColorMeta">
+  <meta name="theme-color" content="#f4efe6" id="themeColorMeta" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#11181c" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -286,6 +287,55 @@
       <p class="backup-error" id="backupError" role="alert" hidden></p>
     </div>
     <input type="file" id="backupFile" accept=".json,application/json" hidden>
+  </dialog>
+
+  <!-- Редактирование одного пункта: текст, а для дел — ручная дата и время. -->
+  <dialog class="sheet edit-sheet" id="editDialog" aria-labelledby="editTitle">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div class="sheet-title-group">
+          <div>
+            <p class="sheet-eyebrow" id="editEyebrow">Редактирование</p>
+            <h2 id="editTitle">Изменить</h2>
+          </div>
+        </div>
+        <button class="sheet-close" id="editClose" type="button" aria-label="Закрыть без сохранения" title="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <form id="editForm" class="edit-form" novalidate>
+        <label class="edit-label" for="editText" id="editTextLabel">Текст</label>
+        <textarea class="edit-input" id="editText" rows="1" maxlength="5000"></textarea>
+        <div id="editDueBlock" hidden>
+          <p class="edit-section-title">Когда</p>
+          <div class="edit-due-row">
+            <label class="edit-field" for="editDueDate">
+              <span>Дата</span>
+              <input type="date" id="editDueDate">
+            </label>
+            <label class="edit-field" for="editDueTime">
+              <span>Время <small>необязательно</small></span>
+              <input type="time" id="editDueTime">
+            </label>
+          </div>
+          <div class="edit-quick" role="group" aria-label="Быстрая дата">
+            <button type="button" id="editDayToday">Сегодня</button>
+            <button type="button" id="editDayTomorrow">Завтра</button>
+            <button type="button" id="editDayWeekend">В выходные</button>
+            <button type="button" id="editDayWeek">Через неделю</button>
+          </div>
+          <div class="edit-date-actions">
+            <button type="button" class="edit-clear-date" id="editDueClear">Убрать дату</button>
+            <span class="edit-due-hint" id="editDueHint">Без даты дело не попадёт в календарь.</span>
+          </div>
+        </div>
+        <p class="backup-error" id="editError" role="alert" hidden></p>
+        <div class="edit-actions">
+          <button class="btn btn-primary btn-wide" id="editSave" type="submit">Сохранить</button>
+          <button class="btn btn-ghost btn-wide" id="editCancel" type="button">Отмена</button>
+        </div>
+      </form>
+    </div>
   </dialog>
 
   <!-- Пошаговый мастер входа: блокирует экран, пока идёт вход и первая синхронизация. -->

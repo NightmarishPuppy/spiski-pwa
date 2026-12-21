@@ -15,7 +15,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
-const APP_VERSION = '0.5.4';
+const APP_VERSION = '0.6.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -135,6 +135,25 @@ const els = {
   checkUpdateBtn: $('checkUpdateBtn'),
   appVersionLabel: $('appVersionLabel'),
   updateStatus: $('updateStatus'),
+  editDialog: $('editDialog'),
+  editTitle: $('editTitle'),
+  editEyebrow: $('editEyebrow'),
+  editClose: $('editClose'),
+  editForm: $('editForm'),
+  editTextLabel: $('editTextLabel'),
+  editText: $('editText'),
+  editDueBlock: $('editDueBlock'),
+  editDueDate: $('editDueDate'),
+  editDueTime: $('editDueTime'),
+  editDayToday: $('editDayToday'),
+  editDayTomorrow: $('editDayTomorrow'),
+  editDayWeekend: $('editDayWeekend'),
+  editDayWeek: $('editDayWeek'),
+  editDueClear: $('editDueClear'),
+  editDueHint: $('editDueHint'),
+  editError: $('editError'),
+  editSave: $('editSave'),
+  editCancel: $('editCancel'),
   authWizard: $('authWizard'),
   authWizardTitle: $('authWizardTitle'),
   authWizardSpinner: $('authWizardSpinner'),
@@ -442,9 +461,13 @@ function renderItems() {
       li.append(makeCheckButton(item, mode));
       const body = document.createElement('div');
       body.className = 'item-body';
-      const text = document.createElement('p');
-      text.className = 'item-text';
+      const text = document.createElement('button');
+      text.type = 'button';
+      text.className = 'item-text item-edit-trigger';
       text.textContent = item.text;
+      text.title = 'Нажмите, чтобы изменить';
+      text.setAttribute('aria-label', `Изменить: ${item.text}`);
+      text.addEventListener('click', () => openEditDialog(mode, item.id));
       body.append(text);
       if (mode === 'tasks' && item.due) {
         const link = makeCalendarLink(item);
@@ -459,9 +482,13 @@ function renderItems() {
     for (const note of sorted) {
       const li = document.createElement('li');
       li.className = `note-card${freshIds.has(note.id) ? ' is-new' : ''}`;
-      const text = document.createElement('p');
-      text.className = 'note-text';
+      const text = document.createElement('button');
+      text.type = 'button';
+      text.className = 'note-text note-edit-trigger';
       text.textContent = note.text;
+      text.title = 'Нажмите, чтобы изменить';
+      text.setAttribute('aria-label', `Изменить заметку: ${note.text}`);
+      text.addEventListener('click', () => openEditDialog('notes', note.id));
       const meta = document.createElement('div');
       meta.className = 'note-meta';
       const time = document.createElement('time');
@@ -506,6 +533,105 @@ function deleteItem(mode, id) {
   state[mode] = state[mode].filter((x) => x.id !== id);
   drafts[mode] = drafts[mode] || '';
   commit();
+}
+
+// ───────────────────────────── Редактирование пункта ─────────────────────────────
+let editingItem = null;
+
+function showEditError(message) {
+  if (!els.editError) return;
+  els.editError.textContent = message || '';
+  els.editError.hidden = !message;
+}
+
+function dateInputValue(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function openEditDialog(mode, id) {
+  const item = state[mode].find((x) => x.id === id);
+  if (!item) return;
+  editingItem = { mode, id };
+  els.editEyebrow.textContent = mode === 'notes' ? 'Заметка' : 'Редактирование';
+  els.editTitle.textContent = mode === 'tasks' ? 'Изменить дело' : mode === 'shopping' ? 'Изменить покупку' : 'Изменить заметку';
+  els.editTextLabel.textContent = mode === 'notes' ? 'Текст заметки' : 'Текст';
+  els.editText.value = item.text;
+  els.editText.classList.toggle('is-note', mode === 'notes');
+  els.editText.rows = mode === 'notes' ? 6 : 1;
+  els.editDueBlock.hidden = mode !== 'tasks';
+  if (mode === 'tasks') {
+    els.editDueDate.value = item.due ? item.due.date : '';
+    els.editDueTime.value = item.due && item.due.time ? item.due.time : '';
+  }
+  showEditError('');
+  if (!els.editDialog.open) els.editDialog.showModal();
+  els.editText.focus();
+  try { els.editText.setSelectionRange(item.text.length, item.text.length); } catch { /* textarea мог быть ещё не активен */ }
+}
+
+function closeEditDialog() {
+  editingItem = null;
+  showEditError('');
+  if (els.editDialog.open) els.editDialog.close();
+}
+
+function setEditDueDay(which) {
+  const date = new Date();
+  if (which === 'tomorrow') date.setDate(date.getDate() + 1);
+  else if (which === 'weekend') date.setDate(date.getDate() + ((6 - date.getDay() + 7) % 7));
+  else if (which === 'week') date.setDate(date.getDate() + 7);
+  els.editDueDate.value = dateInputValue(date);
+  showEditError('');
+}
+
+function saveEditedItem() {
+  if (!editingItem) return;
+  const { mode, id } = editingItem;
+  const item = state[mode].find((x) => x.id === id);
+  if (!item) {
+    closeEditDialog();
+    return;
+  }
+  let text = els.editText.value;
+  text = mode === 'notes' ? text.replace(/\r\n/g, '\n').trim() : text.replace(/\s+/g, ' ').trim();
+  if (!text) {
+    showEditError('Текст не может быть пустым.');
+    els.editText.focus();
+    return;
+  }
+  let nextDue = null;
+  if (mode === 'tasks') {
+    const date = els.editDueDate.value;
+    const time = els.editDueTime.value;
+    if (!date && time) {
+      showEditError('Сначала выберите дату, а затем время.');
+      els.editDueDate.focus();
+      return;
+    }
+    if (date) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        showEditError('Не получилось прочитать дату. Выберите её ещё раз.');
+        els.editDueDate.focus();
+        return;
+      }
+      nextDue = { date, time: /^\d{2}:\d{2}$/.test(time) ? time : null };
+    }
+  }
+  let changed = text !== item.text;
+  if (mode === 'tasks') {
+    const oldDue = item.due || null;
+    if (JSON.stringify(oldDue) !== JSON.stringify(nextDue)) changed = true;
+    if (changed) item.due = nextDue;
+  }
+  if (!changed) {
+    closeEditDialog();
+    return;
+  }
+  item.text = text;
+  markItemChanged(state, mode, id);
+  commit();
+  closeEditDialog();
+  setStatus('Изменения сохранены.', 'good');
 }
 
 function clearDone() {
@@ -2368,6 +2494,36 @@ els.backupReplace.addEventListener('click', showBackupReplaceConfirm);
 els.importCancel.addEventListener('click', cancelBackupImport);
 els.backupReplaceYes.addEventListener('click', applyBackupReplace);
 els.backupReplaceBack.addEventListener('click', () => setSettingsView('confirm'));
+els.editForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveEditedItem();
+});
+els.editClose.addEventListener('click', closeEditDialog);
+els.editCancel.addEventListener('click', closeEditDialog);
+els.editDayToday.addEventListener('click', () => setEditDueDay('today'));
+els.editDayTomorrow.addEventListener('click', () => setEditDueDay('tomorrow'));
+els.editDayWeekend.addEventListener('click', () => setEditDueDay('weekend'));
+els.editDayWeek.addEventListener('click', () => setEditDueDay('week'));
+els.editDueClear.addEventListener('click', () => {
+  els.editDueDate.value = '';
+  els.editDueTime.value = '';
+  showEditError('');
+});
+els.editDialog.addEventListener('close', () => {
+  // Событие close приходит асинхронно: если редактор уже успели открыть снова,
+  // не сбрасываем состояние нового редактирования.
+  if (els.editDialog.open) return;
+  editingItem = null;
+  showEditError('');
+});
+els.editDialog.addEventListener('click', (event) => {
+  // Клик по затемнённому фону закрывает редактор без сохранения.
+  if (event.target !== els.editDialog) return;
+  const rect = els.editDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) closeEditDialog();
+});
 els.settingsDialog.addEventListener('close', () => {
   pendingBackup = null;
   els.backupFile.value = '';
