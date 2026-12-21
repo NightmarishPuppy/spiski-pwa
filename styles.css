@@ -451,6 +451,32 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .search-result-meta { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
 .item.is-search-hit, .note-card.is-search-hit { outline: 3px solid var(--accent); outline-offset: 2px; }
 
+/* Установка приложения */
+.install-banner {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px;
+  margin-top: 10px; padding: 10px 11px 10px 13px; border: 1px solid var(--accent-ring); border-radius: 16px;
+  background: var(--accent-soft); color: var(--ink);
+}
+.install-banner-copy { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.install-banner-copy strong { font-size: 12.5px; font-weight: 750; color: var(--accent-ink); }
+.install-banner-copy span { font-size: 11.5px; line-height: 1.4; }
+.install-banner-actions { flex: none; display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.install-banner-how {
+  padding: 7px 10px; border: 0; border-radius: 10px; background: var(--accent); color: #fff;
+  font-size: 11.5px; font-weight: 700; white-space: nowrap; cursor: pointer;
+}
+.install-banner-how:hover { background: var(--accent-strong); }
+.install-banner-close {
+  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 9px; background: transparent;
+  color: var(--accent-ink); font-size: 21px; line-height: 1; cursor: pointer;
+}
+.install-banner-close:hover { background: rgba(32, 39, 45, 0.08); }
+.install-intro { margin: 16px 0 0; color: var(--ink-soft); font-size: 14px; line-height: 1.55; }
+.install-steps { margin: 12px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; color: var(--ink); font-size: 13.5px; line-height: 1.5; }
+.install-steps li::marker { color: var(--accent-ink); font-weight: 750; }
+.install-note { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.install-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+
 /* Главный экран настроек */
 .settings-section { margin-top: 18px; }
 .settings-heading {

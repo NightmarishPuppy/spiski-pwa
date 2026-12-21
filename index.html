@@ -76,6 +76,17 @@
       </button>
     </nav>
 
+    <section class="install-banner" id="installBanner" hidden aria-label="Установка приложения">
+      <div class="install-banner-copy">
+        <strong>Установить «Списки»?</strong>
+        <span id="installBannerText">Добавьте приложение на экран — будет своя иконка и работа без браузера.</span>
+      </div>
+      <div class="install-banner-actions">
+        <button class="install-banner-how" id="installBannerHow" type="button">Как установить</button>
+        <button class="install-banner-close" id="installBannerClose" type="button" aria-label="Скрыть подсказку об установке" title="Скрыть">×</button>
+      </div>
+    </section>
+
     <main class="surface">
       <section id="listPanel" role="tabpanel" aria-labelledby="tab-shopping">
         <header class="panel-head">
@@ -225,6 +236,16 @@
         </section>
         <section class="settings-section" aria-labelledby="settingsAppHeading">
           <h3 class="settings-heading" id="settingsAppHeading">Приложение</h3>
+          <button class="settings-row" id="openInstallGuide" type="button">
+            <span class="settings-row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="settings-row-copy">
+              <strong>Как установить приложение</strong>
+              <span>iPad, Android и компьютер — пошагово</span>
+            </span>
+            <svg class="settings-row-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
           <button class="settings-row" id="checkUpdateBtn" type="button">
             <span class="settings-row-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.4h-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -367,6 +388,29 @@
       </div>
       <p class="search-summary" id="searchSummary" role="status" aria-live="polite" hidden></p>
       <div class="search-results" id="searchResults"></div>
+    </div>
+  </dialog>
+
+  <dialog class="sheet install-sheet" id="installDialog" aria-labelledby="installTitle">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div class="sheet-title-group">
+          <div>
+            <p class="sheet-eyebrow">Приложение «Списки»</p>
+            <h2 id="installTitle">Установить приложение</h2>
+          </div>
+        </div>
+        <button class="sheet-close" id="installClose" type="button" aria-label="Закрыть инструкцию" title="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <p class="install-intro" id="installIntro"></p>
+      <ol class="install-steps" id="installSteps"></ol>
+      <p class="install-note" id="installNote"></p>
+      <div class="install-actions">
+        <button class="btn btn-primary btn-wide" id="installNow" type="button" hidden>Установить</button>
+        <button class="btn btn-ghost btn-wide" id="installDone" type="button">Понятно</button>
+      </div>
     </div>
   </dialog>
 

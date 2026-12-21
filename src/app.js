@@ -16,7 +16,8 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
 const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
-const APP_VERSION = '0.9.0';
+const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
+const APP_VERSION = '0.10.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -89,6 +90,19 @@ const els = {
   voiceHint: $('voiceHint'),
   cancelVoice: $('cancelVoice'),
   installBtn: $('installBtn'),
+  installBanner: $('installBanner'),
+  installBannerText: $('installBannerText'),
+  installBannerHow: $('installBannerHow'),
+  installBannerClose: $('installBannerClose'),
+  openInstallGuide: $('openInstallGuide'),
+  installDialog: $('installDialog'),
+  installClose: $('installClose'),
+  installTitle: $('installTitle'),
+  installIntro: $('installIntro'),
+  installSteps: $('installSteps'),
+  installNote: $('installNote'),
+  installNow: $('installNow'),
+  installDone: $('installDone'),
   searchBtn: $('searchBtn'),
   searchDialog: $('searchDialog'),
   searchClose: $('searchClose'),
@@ -542,6 +556,143 @@ function revealSearchResult(mode, id) {
     row.classList.remove('is-search-hit');
     searchHighlightTimer = null;
   }, 2600);
+}
+
+// ───────────────────────────── Подсказки по установке ─────────────────────────────
+
+function isStandaloneApp() {
+  const mq = typeof window !== 'undefined' && window.matchMedia;
+  return Boolean(
+    (mq && (mq('(display-mode: standalone)').matches || mq('(display-mode: fullscreen)').matches))
+    || navigator.standalone === true
+  );
+}
+
+function installPlatform() {
+  const ua = String(navigator.userAgent || '');
+  if (/iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/i.test(ua)) return 'android';
+  if (/Windows|Macintosh|Linux|CrOS/i.test(ua)) return 'desktop';
+  return 'other';
+}
+
+function installGuide() {
+  const platform = installPlatform();
+  if (platform === 'ios') {
+    const ua = String(navigator.userAgent || '');
+    const isIPad = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    return {
+      title: isIPad ? 'Установить на iPad' : 'Установить на iPhone',
+      intro: 'Откройте «Списки» в Safari и добавьте приложение на экран «Домой». Тогда у него будет своя иконка и отдельное окно, а списки продолжат синхронизироваться.',
+      steps: [
+        'Откройте адрес приложения в Safari — обычном браузере Apple.',
+        'Нажмите «Поделиться» (квадрат со стрелкой вверх).',
+        'Выберите «На экран „Домой“» — возможно, сначала нужно пролистать список.',
+        'Нажмите «Добавить».'
+      ],
+      note: 'Запустите «Списки» с новой иконки. При первом входе через Google откроется браузер: войдите в аккаунт и вернитесь в приложение — вход завершится сам. Если сайт открыт не в Safari, сначала скопируйте его адрес и откройте в Safari.',
+      banner: 'На iPad добавьте «Списки» на экран «Домой» через Safari — будет своя иконка и отдельное окно.'
+    };
+  }
+  if (platform === 'android') {
+    return {
+      title: 'Установить на Android',
+      intro: 'Устанавливайте приложение из Chrome. Встроенный браузер Telegram или другого мессенджера может сделать только ярлык-ссылку.',
+      steps: [
+        'Откройте эту страницу в Chrome.',
+        'Нажмите меню ⋮ в правом верхнем углу.',
+        'Выберите «Установить приложение» или «Добавить на главный экран».',
+        'Подтвердите «Установить».'
+      ],
+      note: 'Если в меню нет такого пункта или вместо приложения получился ярлык-ссылка — откройте сайт именно в Chrome и попробуйте ещё раз. После установки приложение появится среди приложений телефона и на главном экране.',
+      banner: 'Установите «Списки» из Chrome — будет своя иконка и отдельное окно.'
+    };
+  }
+  if (platform === 'desktop') {
+    return {
+      title: 'Установить на компьютер',
+      intro: '«Списки» можно установить как приложение — с иконкой и отдельным окном.',
+      steps: [
+        'В Chrome или Edge нажмите значок установки в адресной строке справа.',
+        'Или откройте меню ⋮ (в Chrome) / … (в Edge) → «Установить приложение» или «Приложения» → «Установить этот сайт как приложение».',
+        'Подтвердите «Установить».'
+      ],
+      note: 'Кнопка «Установить» вверху окна запускает установку, если браузер её поддерживает. Если кнопки нет — откройте меню браузера.',
+      banner: 'Установите «Списки» как приложение — будет своя иконка и отдельное окно.'
+    };
+  }
+  return {
+    title: 'Установить приложение',
+    intro: 'Откройте меню браузера и найдите пункт установки.',
+    steps: [
+      'Откройте сайт в обычном браузере (Chrome, Safari, Edge), а не во встроенном браузере мессенджера.',
+      'Откройте меню браузера.',
+      'Выберите «Установить приложение» или «Добавить на главный экран».',
+      'Подтвердите установку.'
+    ],
+    note: 'Если установить не получается, сайт всё равно работает в браузере.',
+    banner: 'Установите приложение — будет своя иконка и работа без браузера.'
+  };
+}
+
+function installHintDismissed() {
+  try { return localStorage.getItem(INSTALL_HINT_KEY) === '1'; } catch { return false; }
+}
+
+function updateInstallGuide() {
+  const guide = installGuide();
+  els.installTitle.textContent = guide.title;
+  els.installIntro.textContent = guide.intro;
+  els.installNote.textContent = guide.note;
+  els.installBannerText.textContent = guide.banner;
+  els.installSteps.replaceChildren(...guide.steps.map((step) => {
+    const li = document.createElement('li');
+    li.textContent = step;
+    return li;
+  }));
+  els.installNow.hidden = !deferredInstallPrompt || isStandaloneApp();
+}
+
+function refreshInstallUi() {
+  const standalone = isStandaloneApp();
+  els.installBtn.hidden = standalone;
+  els.installBanner.hidden = standalone || installHintDismissed();
+  updateInstallGuide();
+}
+
+function dismissInstallBanner() {
+  try { localStorage.setItem(INSTALL_HINT_KEY, '1'); } catch { /* localStorage недоступен */ }
+  els.installBanner.hidden = true;
+}
+
+function openInstallDialog() {
+  if (!els.installDialog) return;
+  updateInstallGuide();
+  if (!els.installDialog.open) els.installDialog.showModal();
+}
+
+function closeInstallDialog() {
+  if (els.installDialog && els.installDialog.open) els.installDialog.close();
+}
+
+async function runInstallPrompt() {
+  if (!deferredInstallPrompt) {
+    openInstallDialog();
+    return;
+  }
+  const promptEvent = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  promptEvent.prompt();
+  let accepted = false;
+  try {
+    const choice = await promptEvent.userChoice;
+    accepted = Boolean(choice && choice.outcome === 'accepted');
+  } catch { /* пользователь мог закрыть окно */ }
+  if (accepted) {
+    try { localStorage.setItem(INSTALL_HINT_KEY, '1'); } catch { /* localStorage недоступен */ }
+    closeInstallDialog();
+  }
+  refreshInstallUi();
 }
 
 function lower(s) {
@@ -3059,23 +3210,33 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-// Установка PWA: на Chrome/Edge/Android появится кнопка «Установить».
+// Установка PWA: системное предложение, если оно есть, иначе — пошаговая инструкция.
 let deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
   deferredInstallPrompt = event;
-  els.installBtn.hidden = false;
+  refreshInstallUi();
 });
-els.installBtn.addEventListener('click', async () => {
-  if (!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  try { await deferredInstallPrompt.userChoice; } catch { /* пользователь мог закрыть окно */ }
-  deferredInstallPrompt = null;
-  els.installBtn.hidden = true;
+els.installBtn.addEventListener('click', () => { runInstallPrompt(); });
+els.installNow.addEventListener('click', () => { runInstallPrompt(); });
+els.installDone.addEventListener('click', closeInstallDialog);
+els.installClose.addEventListener('click', closeInstallDialog);
+els.installBannerHow.addEventListener('click', openInstallDialog);
+els.installBannerClose.addEventListener('click', dismissInstallBanner);
+els.openInstallGuide.addEventListener('click', openInstallDialog);
+els.installDialog.addEventListener('click', (event) => {
+  // Клик по затемнённому фону вокруг окна закрывает инструкцию.
+  if (event.target !== els.installDialog) return;
+  const rect = els.installDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) closeInstallDialog();
 });
 window.addEventListener('appinstalled', () => {
-  els.installBtn.hidden = true;
+  try { localStorage.setItem(INSTALL_HINT_KEY, '1'); } catch { /* localStorage недоступен */ }
   deferredInstallPrompt = null;
+  closeInstallDialog();
+  refreshInstallUi();
   showToast('Приложение установлено — его можно открыть с домашнего экрана');
 });
 
@@ -3089,6 +3250,7 @@ renderAll();
 autoGrow();
 updateComposerPreview();
 updateListeningUi();
+refreshInstallUi();
 initFirebase();
 if (!storageAvailable) {
   setStatus('Локальное хранилище недоступно: списки будут работать до перезагрузки страницы.', 'error');
