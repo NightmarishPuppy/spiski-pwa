@@ -71,9 +71,17 @@ function cleanText(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
+function cleanOrder(value) {
+  if (value === null || value === undefined) return null;
+  const order = Number(value);
+  return Number.isFinite(order) ? order : null;
+}
+
 function cloneShopping(item) {
   const copy = { id: item.id, text: item.text, done: Boolean(item.done), createdAt: Number(item.createdAt) || 0 };
   if (copy.done && Number.isFinite(item.completedAt)) copy.completedAt = item.completedAt;
+  const order = cleanOrder(item.order);
+  if (order !== null) copy.order = order;
   return copy;
 }
 
@@ -83,6 +91,8 @@ function cloneTask(item) {
     due: item.due ? { date: item.due.date, time: item.due.time || null } : null
   };
   if (copy.done && Number.isFinite(item.completedAt)) copy.completedAt = item.completedAt;
+  const order = cleanOrder(item.order);
+  if (order !== null) copy.order = order;
   return copy;
 }
 
@@ -158,6 +168,8 @@ function validateShopping(raw, { nowMs, newId }) {
     const copy = { id, text, done: Boolean(item.done), createdAt: cleanStamp(item.createdAt) ?? nowMs };
     const completedAt = cleanStamp(item.completedAt);
     if (copy.done && completedAt !== null) copy.completedAt = completedAt;
+    const order = cleanOrder(item.order);
+    if (order !== null) copy.order = order;
     result.push(copy);
   }
   return { ok: true, items: result };
@@ -190,6 +202,8 @@ function validateTasks(raw, { nowMs, newId }) {
     const copy = { id, text, done: Boolean(item.done), createdAt: cleanStamp(item.createdAt) ?? nowMs, due };
     const completedAt = cleanStamp(item.completedAt);
     if (copy.done && completedAt !== null) copy.completedAt = completedAt;
+    const order = cleanOrder(item.order);
+    if (order !== null) copy.order = order;
     result.push(copy);
   }
   return { ok: true, items: result };

@@ -89,6 +89,7 @@ export function localToRemote(collection, item, updatedAt) {
   if (collection !== 'notes') {
     doc.done = Boolean(item.done);
     if (doc.done && Number.isFinite(item.completedAt)) doc.completedAt = item.completedAt;
+    if (Number.isFinite(Number(item.order)) && item.order !== null && item.order !== undefined) doc.order = Number(item.order);
   }
   if (collection === 'tasks') {
     doc.due = item.due && typeof item.due.date === 'string'
@@ -104,6 +105,7 @@ export function remoteToLocal(collection, doc) {
   if (collection === 'notes') return base;
   const item = { ...base, done: Boolean(doc.done) };
   if (item.done && Number.isFinite(doc.completedAt)) item.completedAt = doc.completedAt;
+  if (doc.order !== null && doc.order !== undefined && Number.isFinite(Number(doc.order))) item.order = Number(doc.order);
   if (collection === 'tasks') {
     item.due = doc.due && typeof doc.due.date === 'string'
       ? { date: doc.due.date, time: typeof doc.due.time === 'string' ? doc.due.time : null }

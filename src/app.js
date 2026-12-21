@@ -16,7 +16,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
 const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.8.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -182,6 +182,8 @@ const ICONS = {
   remove: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
   calendar: '<svg class="cal-cal-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5.2" width="17" height="15" rx="3.2" stroke="currentColor" stroke-width="1.8"/><path d="M8 3.2v3.6M16 3.2v3.6M3.8 10h16.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   external: '<svg class="cal-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9.5 7H17v7.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  arrowUp: '<svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="m4 11 5-5 5 5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  arrowDown: '<svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="m4 7 5 5 5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.2c.55 4.6 2.8 6.85 7.4 7.4-4.6.55-6.85 2.8-7.4 7.4-.55-4.6-2.8-6.85-7.4-7.4 4.6-.55 6.85-2.8 7.4-7.4Z" fill="currentColor"/><path d="M18.5 16.2c.2 1.35.85 2 2.2 2.2-1.35.2-2 .85-2.2 2.2-.2-1.35-.85-2-2.2-2.2 1.35-.2 2-.85 2.2-2.2Z" fill="currentColor" opacity=".6"/></svg>',
   basket: '<svg viewBox="0 0 48 48" fill="none"><path d="M8.5 18.5h31l-3 16.2a4.4 4.4 0 0 1-4.3 3.6H15.8a4.4 4.4 0 0 1-4.3-3.6l-3-16.2Z" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round"/><path d="m16.2 18.2 7.8-11 7.8 11" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 26.5h12M18 31.5h7.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" opacity=".7"/></svg>',
   task: '<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="17" stroke="currentColor" stroke-width="2.8"/><path d="m16 24.5 5.6 5.6L32.5 19" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M38 9v7M34.5 12.5h7" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" opacity=".65"/></svg>',
@@ -213,15 +215,25 @@ function loadState() {
     if (Array.isArray(raw.shopping)) {
       state.shopping = raw.shopping
         .filter((x) => x && typeof x.text === 'string' && x.text.trim())
-        .map((x) => ({ id: String(x.id || newId()), text: x.text, done: Boolean(x.done), createdAt: Number(x.createdAt) || now }));
+        .map((x) => {
+          const item = { id: String(x.id || newId()), text: x.text, done: Boolean(x.done), createdAt: Number(x.createdAt) || now };
+          const order = Number(x.order);
+          if (x.order !== null && x.order !== undefined && Number.isFinite(order)) item.order = order;
+          return item;
+        });
     }
     if (Array.isArray(raw.tasks)) {
       state.tasks = raw.tasks
         .filter((x) => x && typeof x.text === 'string' && x.text.trim())
-        .map((x) => ({
-          id: String(x.id || newId()), text: x.text, done: Boolean(x.done), createdAt: Number(x.createdAt) || now,
-          due: x.due && dateOk(x.due.date) ? { date: x.due.date, time: timeOk(x.due.time) ? x.due.time : null } : null
-        }));
+        .map((x) => {
+          const item = {
+            id: String(x.id || newId()), text: x.text, done: Boolean(x.done), createdAt: Number(x.createdAt) || now,
+            due: x.due && dateOk(x.due.date) ? { date: x.due.date, time: timeOk(x.due.time) ? x.due.time : null } : null
+          };
+          const order = Number(x.order);
+          if (x.order !== null && x.order !== undefined && Number.isFinite(order)) item.order = order;
+          return item;
+        });
     }
     if (Array.isArray(raw.notes)) {
       state.notes = raw.notes
@@ -472,6 +484,68 @@ function makeCalendarLink(task) {
   return a;
 }
 
+function itemOrderValue(item) {
+  const order = Number(item && item.order);
+  if (item && item.order !== null && item.order !== undefined && Number.isFinite(order)) return order;
+  return Number(item && item.createdAt) || 0;
+}
+
+function compareItemOrder(a, b) {
+  return itemOrderValue(a) - itemOrderValue(b)
+    || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)
+    || String(a.id).localeCompare(String(b.id));
+}
+
+function sortedModeItems(mode) {
+  return [...state[mode]].sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || compareItemOrder(a, b));
+}
+
+function nextItemOrder(mode) {
+  let max = 0;
+  for (const item of state[mode]) max = Math.max(max, itemOrderValue(item));
+  return max + 1;
+}
+
+function moveItem(mode, id, direction) {
+  if (mode === 'notes') return;
+  const item = state[mode].find((x) => x.id === id);
+  if (!item) return;
+  const group = sortedModeItems(mode).filter((x) => Boolean(x.done) === Boolean(item.done));
+  const index = group.findIndex((x) => x.id === id);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= group.length) return;
+  [group[index], group[target]] = [group[target], group[index]];
+  let changed = false;
+  for (let i = 0; i < group.length; i += 1) {
+    const nextOrder = i + 1;
+    if (Number(group[i].order) !== nextOrder || group[i].order === undefined) {
+      group[i].order = nextOrder;
+      markItemChanged(state, mode, group[i].id);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  commit();
+  setStatus(`«${shortenForToast(item.text, 28)}» перемещено.`, 'good');
+}
+
+function makeMoveControls(item, mode, canUp, canDown) {
+  const wrap = document.createElement('div');
+  wrap.className = 'move-controls';
+  for (const [direction, label, icon, enabled] of [[-1, 'выше', ICONS.arrowUp, canUp], [1, 'ниже', ICONS.arrowDown, canDown]]) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'move-btn';
+    btn.innerHTML = icon;
+    btn.title = `Переместить ${label}`;
+    btn.setAttribute('aria-label', `Переместить ${label}: «${item.text}»`);
+    btn.disabled = !enabled;
+    btn.addEventListener('click', () => moveItem(mode, item.id, direction));
+    wrap.append(btn);
+  }
+  return wrap;
+}
+
 function renderItems() {
   const mode = state.activeTab;
   const arr = state[mode];
@@ -480,7 +554,9 @@ function renderItems() {
   const fragment = document.createDocumentFragment();
 
   if (mode === 'shopping' || mode === 'tasks') {
-    const sorted = [...arr].sort((a, b) => Number(a.done) - Number(b.done) || a.createdAt - b.createdAt);
+    const sorted = sortedModeItems(mode);
+    const activeIds = sorted.filter((x) => !x.done).map((x) => x.id);
+    const doneIds = sorted.filter((x) => x.done).map((x) => x.id);
     for (const item of sorted) {
       const li = document.createElement('li');
       li.className = `item${item.done ? ' is-done' : ''}${freshIds.has(item.id) ? ' is-new' : ''}`;
@@ -500,6 +576,9 @@ function renderItems() {
         if (link) body.append(link);
       }
       li.append(body);
+      const ids = item.done ? doneIds : activeIds;
+      const position = ids.indexOf(item.id);
+      li.append(makeMoveControls(item, mode, position > 0, position < ids.length - 1));
       li.append(makeDeleteButton(item, mode, `${mode === 'tasks' ? 'Удалить дело' : 'Удалить покупку'}: «${item.text}»`));
       fragment.append(li);
     }
@@ -742,7 +821,7 @@ function addShoppingItems(items) {
       }
       continue;
     }
-    const item = { id: newId(), text: name, done: false, createdAt: Date.now() };
+    const item = { id: newId(), text: name, done: false, createdAt: Date.now(), order: nextItemOrder('shopping') };
     state.shopping.push(item);
     markItemChanged(state, 'shopping', item.id);
     freshIds.add(item.id);
@@ -768,7 +847,7 @@ function addTaskItems(parsed) {
       }
       continue;
     }
-    const item = { id: newId(), text: parsedTask.title, done: false, createdAt: Date.now(), due: parsedTask.due || null };
+    const item = { id: newId(), text: parsedTask.title, done: false, createdAt: Date.now(), due: parsedTask.due || null, order: nextItemOrder('tasks') };
     state.tasks.push(item);
     markItemChanged(state, 'tasks', item.id);
     freshIds.add(item.id);
@@ -1833,6 +1912,7 @@ function docsToRemote(collection, snapshot) {
     if (collection !== 'notes') {
       item.done = Boolean(data.done);
       if (item.done && Number.isFinite(data.completedAt)) item.completedAt = data.completedAt;
+      if (data.order !== null && data.order !== undefined && Number.isFinite(Number(data.order))) item.order = Number(data.order);
     }
     if (collection === 'tasks') {
       item.due = data.due && typeof data.due.date === 'string'
@@ -1897,7 +1977,7 @@ function buildStateFromRemote(remote) {
     next[col] = (remote[col] || [])
       .filter((doc) => doc && !doc.deleted && typeof doc.text === 'string' && doc.text.trim())
       .map((doc) => remoteToLocal(col, doc))
-      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+      .sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || compareItemOrder(a, b));
   }
   const remotePref = remote.prefs && ['auto', 'google', 'apple'].includes(remote.prefs.calendarPref)
     ? remote.prefs.calendarPref : state.calendarPref;

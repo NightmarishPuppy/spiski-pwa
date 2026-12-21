@@ -214,6 +214,16 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 }
 .icon-btn svg { width: 18px; height: 18px; }
 .icon-btn:hover { opacity: 1; color: var(--danger); background: rgba(179, 73, 58, 0.09); }
+.move-controls { flex: none; display: flex; flex-direction: column; align-self: center; gap: 1px; }
+.move-btn {
+  width: 30px; height: 23px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--ink-soft); font-size: 15px; font-weight: 750; line-height: 1; cursor: pointer;
+  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.move-btn:hover:not(:disabled), .move-btn:active:not(:disabled) { background: var(--accent-soft); color: var(--accent-ink); }
+.move-btn:disabled { opacity: 0.25; cursor: default; }
+.move-btn svg { width: 15px; height: 15px; display: block; }
 
 /* Ссылка на календарь */
 .cal-link {
