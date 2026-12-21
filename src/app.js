@@ -15,7 +15,8 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
-const APP_VERSION = '0.6.2';
+const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
+const APP_VERSION = '0.7.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -89,6 +90,8 @@ const els = {
   cancelVoice: $('cancelVoice'),
   installBtn: $('installBtn'),
   toast: $('toast'),
+  toastText: $('toastText'),
+  toastAction: $('toastAction'),
   settingsBtn: $('settingsBtn'),
   settingsDialog: $('settingsDialog'),
   settingsClose: $('settingsClose'),
@@ -132,6 +135,8 @@ const els = {
   syncSignOut: $('syncSignOut'),
   syncError: $('syncError'),
   syncLast: $('syncLast'),
+  syncLogDetails: $('syncLogDetails'),
+  syncLogList: $('syncLogList'),
   checkUpdateBtn: $('checkUpdateBtn'),
   appVersionLabel: $('appVersionLabel'),
   updateStatus: $('updateStatus'),
@@ -315,11 +320,32 @@ function setStatus(message, kind = '') {
 }
 
 let toastTimer = null;
-function showToast(message) {
+function hideToast() {
   clearTimeout(toastTimer);
-  els.toast.textContent = message;
+  toastTimer = null;
+  els.toast.classList.remove('is-visible', 'has-action');
+  els.toastAction.hidden = true;
+  els.toastAction.onclick = null;
+}
+function showToast(message, { actionLabel = '', onAction = null, duration = 3200 } = {}) {
+  clearTimeout(toastTimer);
+  els.toastText.textContent = message;
+  if (actionLabel && onAction) {
+    els.toastAction.hidden = false;
+    els.toastAction.textContent = actionLabel;
+    els.toastAction.onclick = () => {
+      hideToast();
+      onAction();
+    };
+    els.toast.classList.add('has-action');
+    toastTimer = setTimeout(hideToast, duration);
+  } else {
+    els.toastAction.hidden = true;
+    els.toastAction.onclick = null;
+    els.toast.classList.remove('has-action');
+    toastTimer = setTimeout(hideToast, duration);
+  }
   els.toast.classList.add('is-visible');
-  toastTimer = setTimeout(() => els.toast.classList.remove('is-visible'), 3200);
 }
 
 function lower(s) {
@@ -528,11 +554,61 @@ function toggleItem(mode, id) {
   commit();
 }
 
+function cloneItemForUndo(item) {
+  return JSON.parse(JSON.stringify(item));
+}
+
+function shortenForToast(text, max = 44) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function offerUndoDelete(mode, items) {
+  if (!items || items.length === 0) return;
+  const copies = items.map(cloneItemForUndo);
+  let message;
+  if (copies.length === 1) {
+    const noun = { shopping: 'Покупка', tasks: 'Дело', notes: 'Заметка' }[mode];
+    const verb = { shopping: 'удалена', tasks: 'удалено', notes: 'удалена' }[mode];
+    message = `${noun} «${shortenForToast(copies[0].text)}» ${verb}.`;
+  } else {
+    const forms = { shopping: ['покупка', 'покупки', 'покупок'], tasks: ['дело', 'дела', 'дел'], notes: ['заметка', 'заметки', 'заметок'] }[mode];
+    message = `Убрано ${copies.length} ${pluralRu(copies.length, forms)}.`;
+  }
+  showToast(message, {
+    actionLabel: 'Вернуть',
+    duration: 8000,
+    onAction: () => restoreDeletedItems(mode, copies)
+  });
+}
+
+function restoreDeletedItems(mode, items) {
+  let restored = 0;
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string') continue;
+    if (state[mode].some((x) => x.id === item.id)) continue;
+    const copy = cloneItemForUndo(item);
+    state[mode].push(copy);
+    markItemChanged(state, mode, copy.id);
+    freshIds.add(copy.id);
+    restored += 1;
+  }
+  if (!restored) {
+    renderAll();
+    return;
+  }
+  commit();
+  setStatus(restored === 1 ? 'Удалённое возвращено.' : `Возвращено ${restored} ${pluralRu(restored, ['пункт', 'пункта', 'пунктов'])}.`, 'good');
+}
+
 function deleteItem(mode, id) {
+  const item = state[mode].find((x) => x.id === id);
+  if (!item) return;
   markItemDeleted(state, mode, id);
   state[mode] = state[mode].filter((x) => x.id !== id);
   drafts[mode] = drafts[mode] || '';
   commit();
+  offerUndoDelete(mode, [item]);
 }
 
 // ───────────────────────────── Редактирование пункта ─────────────────────────────
@@ -638,6 +714,7 @@ function clearDone() {
   const mode = state.activeTab;
   if (mode === 'notes') return;
   const before = state[mode].length;
+  const removedItems = state[mode].filter((x) => x.done).map(cloneItemForUndo);
   for (const item of state[mode]) {
     if (item.done) markItemDeleted(state, mode, item.id);
   }
@@ -645,7 +722,7 @@ function clearDone() {
   const removed = before - state[mode].length;
   if (removed > 0) {
     commit();
-    setStatus(`Убрано ${removed} ${pluralRu(removed, ['выполненный пункт', 'выполненных пункта', 'выполненных пунктов'])}.`, 'good');
+    offerUndoDelete(mode, removedItems);
   }
 }
 
@@ -1019,6 +1096,7 @@ let syncFlushQueued = false;
 let syncFlushing = false;
 let syncNowBusy = false;
 let lastSyncAt = loadLastSyncAt();
+let syncLog = loadSyncLog();
 let swRegistration = null;
 let updateCheckBusy = false;
 
@@ -1117,10 +1195,60 @@ function renderLastSync() {
     : 'Синхронизация ещё не выполнялась.';
 }
 
-function markSyncSuccess() {
+function loadSyncLog() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SYNC_LOG_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((entry) => entry && Number.isFinite(Number(entry.at)) && typeof entry.text === 'string')
+      .slice(0, 15)
+      .map((entry) => ({ at: Number(entry.at), kind: entry.kind === 'error' ? 'error' : entry.kind === 'ok' ? 'ok' : 'info', text: entry.text }));
+  } catch { return []; }
+}
+
+function saveSyncLog() {
+  try { localStorage.setItem(SYNC_LOG_KEY, JSON.stringify(syncLog)); } catch { /* localStorage недоступен */ }
+}
+
+function renderSyncLog() {
+  if (!els.syncLogList) return;
+  if (!syncLog.length) {
+    const li = document.createElement('li');
+    li.className = 'sync-log-empty';
+    li.textContent = 'Пока событий нет.';
+    els.syncLogList.replaceChildren(li);
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const entry of syncLog) {
+    const li = document.createElement('li');
+    li.className = `sync-log-event is-${entry.kind}`;
+    const time = document.createElement('time');
+    time.className = 'sync-log-time';
+    time.dateTime = new Date(entry.at).toISOString();
+    time.textContent = formatLastSyncTime(entry.at);
+    const text = document.createElement('span');
+    text.className = 'sync-log-text';
+    text.textContent = entry.text;
+    li.append(time, text);
+    fragment.append(li);
+  }
+  els.syncLogList.replaceChildren(fragment);
+}
+
+function recordSyncEvent(text, kind = 'info') {
+  if (!text) return;
+  syncLog.unshift({ at: Date.now(), kind, text: String(text) });
+  if (syncLog.length > 15) syncLog.length = 15;
+  saveSyncLog();
+  renderSyncLog();
+}
+
+function markSyncSuccess(detail = '') {
   lastSyncAt = Date.now();
   saveLastSyncAt(lastSyncAt);
   renderLastSync();
+  recordSyncEvent(detail || 'Синхронизировано', 'ok');
 }
 
 function setSyncStatus(message, kind = '') {
@@ -1652,6 +1780,7 @@ function resolveAuthWizardChoice(kind) {
 
 function renderSyncUi() {
   if (!els.syncSignedOut) return;
+  renderSyncLog();
   const signedIn = Boolean(currentUser);
   const safariMode = isIOSStandalone();
   els.syncSignedOut.hidden = signedIn;
@@ -1859,7 +1988,7 @@ async function flushCloud() {
     if (result.pushes.length) await writePushes(uid, result.pushes);
     if (generation !== syncGeneration) return;
     setSyncStatus(`Синхронизировано в ${formatClock(Date.now())}`, 'ok');
-    markSyncSuccess();
+    markSyncSuccess(syncStatusText);
     showSyncError('');
   } catch (error) {
     if (generation === syncGeneration) {
@@ -1870,6 +1999,12 @@ async function flushCloud() {
         setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
         showSyncError(friendlySyncError(error));
       }
+      recordSyncEvent(
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? 'Нет сети — изменения ждут подключения.'
+          : `Ошибка синхронизации: ${friendlySyncError(error)}${error && error.code ? ` (${error.code})` : ''}`,
+        'error'
+      );
     }
   } finally {
     syncFlushing = false;
@@ -1907,7 +2042,7 @@ async function applySyncChoice(kind) {
     if (kind === 'cloud') setSyncStatus(`Данные взяты из облака в ${formatClock(Date.now())}`, 'ok');
     else if (kind === 'local') setSyncStatus(`Данные этого устройства загружены в облако в ${formatClock(Date.now())}`, 'ok');
     else setSyncStatus(`Списки объединены и синхронизированы в ${formatClock(Date.now())}`, 'ok');
-    markSyncSuccess();
+    markSyncSuccess(syncStatusText);
     showSyncError('');
     if (authWizardOpen) setAuthWizardState('success');
   } catch (error) {
@@ -1920,6 +2055,10 @@ async function applySyncChoice(kind) {
         setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
         showSyncError(friendlySyncError(error));
       }
+      recordSyncEvent(
+        `Не удалось завершить первичную синхронизацию: ${friendlySyncError(error)}${error && error.code ? ` (${error.code})` : ''}`,
+        'error'
+      );
       if (authWizardOpen) setAuthWizardState('error', friendlySyncError(error));
     }
   } finally {
@@ -1953,6 +2092,7 @@ async function startCloudSync(user) {
     if (countRemoteItems(remote) > 0 && countLocalItems() > 0) {
       pendingSyncChoice = choice;
       setSyncStatus('В облаке уже есть списки — выберите, что с ними сделать.', '');
+      recordSyncEvent('В облаке уже есть списки — нужен выбор', 'info');
       renderSyncUi();
       if (authWizardOpen) setAuthWizardState('choice');
       return;
@@ -1970,6 +2110,12 @@ async function startCloudSync(user) {
       setSyncStatus('Не удалось связаться с облаком. Проверьте интернет и нажмите «Синхронизировать».', 'error');
       showSyncError(friendlySyncError(error));
     }
+    recordSyncEvent(
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'Нет сети — не удалось прочитать облако.'
+        : `Не удалось прочитать облако: ${friendlySyncError(error)}${error && error.code ? ` (${error.code})` : ''}`,
+      'error'
+    );
     if (authWizardOpen) setAuthWizardState('error', friendlySyncError(error));
   }
 }
@@ -1981,6 +2127,7 @@ async function syncNow() {
   syncNowBusy = true;
   showSyncError('');
   setSyncStatus('Проверяем облако…', 'busy');
+  recordSyncEvent('Ручная синхронизация: проверяем облако…', 'info');
   renderSyncUi();
   try {
     if (!syncUnsubs.length) {
@@ -2000,6 +2147,7 @@ async function syncNow() {
     console.warn('Синхронизация не удалась:', error && error.code ? error.code : error);
     setSyncStatus('Не удалось синхронизировать. Проверьте интернет и попробуйте ещё раз.', 'error');
     showSyncError(friendlySyncError(error));
+    recordSyncEvent(`Не удалось синхронизировать: ${friendlySyncError(error)}${error && error.code ? ` (${error.code})` : ''}`, 'error');
   } finally {
     syncNowBusy = false;
     renderSyncUi();

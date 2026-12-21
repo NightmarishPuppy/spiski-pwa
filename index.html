@@ -185,6 +185,10 @@
             </div>
             <p class="sync-status" id="syncStatus" role="status" aria-live="polite"></p>
             <p class="sync-last" id="syncLast" role="status" aria-live="polite"></p>
+            <details class="sync-log" id="syncLogDetails">
+              <summary>Журнал синхронизации</summary>
+              <ol class="sync-log-list" id="syncLogList"></ol>
+            </details>
             <div id="syncChoice" hidden>
               <p class="sheet-text"><strong>В облаке уже есть списки.</strong> Что сделать с данными на этом устройстве?</p>
               <div class="backup-choice">
@@ -387,7 +391,10 @@
     </div>
   </dialog>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span id="toastText"></span>
+    <button class="toast-action" id="toastAction" type="button" hidden>Вернуть</button>
+  </div>
   <script src="src/vendor/firebase-app-compat.js"></script>
   <script src="src/vendor/firebase-auth-compat.js"></script>
   <script src="src/vendor/firebase-firestore-compat.js"></script>
