@@ -99,8 +99,8 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 }
 .topbar-btn:hover { background: rgba(255, 255, 255, 0.88); transform: translateY(-1px); }
 .topbar-btn svg { width: 17px; height: 17px; flex: none; }
-.topbar-btn.settings-btn { width: 40px; padding: 8px; justify-content: center; }
-.topbar-btn.settings-btn svg { width: 20px; height: 20px; }
+.topbar-btn.settings-btn, .topbar-btn.search-btn { width: 40px; padding: 8px; justify-content: center; }
+.topbar-btn.settings-btn svg, .topbar-btn.search-btn svg { width: 20px; height: 20px; }
 
 /* Вкладки */
 .tabs {
@@ -414,6 +414,43 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .sheet-text strong { color: var(--ink); font-weight: 700; }
 .sheet-note { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 
+/* Поиск по всем спискам */
+.search-sheet { width: min(calc(100vw - 28px), 560px); }
+.search-field {
+  display: flex; align-items: center; gap: 9px; margin-top: 16px; padding: 9px 10px 9px 13px;
+  border: 1.5px solid var(--line); border-radius: 16px; background: rgba(255, 255, 255, 0.74);
+}
+.search-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.search-field > svg { width: 20px; height: 20px; flex: none; color: var(--muted); }
+.search-input { flex: 1; min-width: 0; padding: 2px 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 16px; line-height: 1.4; }
+.search-input::placeholder { color: var(--muted); opacity: 0.9; }
+.search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.search-clear {
+  flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 10px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.search-clear:hover { background: rgba(32, 39, 45, 0.08); color: var(--ink); }
+.search-clear svg { width: 18px; height: 18px; }
+.search-summary { margin: 12px 2px 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.search-results {
+  display: flex; flex-direction: column; gap: 14px; margin-top: 12px;
+  max-height: min(55dvh, 470px); overflow: auto; padding: 1px 2px 3px;
+}
+.search-empty { margin: 0; padding: 24px 8px; color: var(--muted); font-size: 13.5px; line-height: 1.55; text-align: center; }
+.search-group-title { margin: 0 0 6px 2px; font-size: 11.5px; font-weight: 750; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+.search-group-list { display: flex; flex-direction: column; gap: 6px; }
+.search-result {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 255, 255, 0.66);
+  color: var(--ink); text-align: left; cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+.search-result:hover { background: #fff; border-color: rgba(32, 39, 45, 0.14); transform: translateY(-1px); }
+.search-result-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.45; }
+.search-result-text mark { padding: 0 2px; border-radius: 4px; background: #ffe28a; color: #1c2328; }
+.search-result-meta { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
+.item.is-search-hit, .note-card.is-search-hit { outline: 3px solid var(--accent); outline-offset: 2px; }
+
 /* Главный экран настроек */
 .settings-section { margin-top: 18px; }
 .settings-heading {
@@ -650,6 +687,10 @@ a.btn { text-decoration: none; }
   .item { background: rgba(255, 255, 255, 0.055); }
   .item:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.15); }
   .item.is-done { background: rgba(255, 255, 255, 0.025); }
+  .search-field, .search-result { background: rgba(255, 255, 255, 0.055); }
+  .search-result:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.15); }
+  .search-result-text mark { background: #735f20; color: #fff8e6; }
+  .search-clear:hover { background: rgba(255, 255, 255, 0.08); color: var(--ink); }
   .note-card {
     background: linear-gradient(135deg, rgba(47, 35, 22, 0.94), rgba(35, 28, 21, 0.82));
     border-color: rgba(217, 154, 86, 0.22);

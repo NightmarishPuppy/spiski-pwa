@@ -16,7 +16,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
 const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
-const APP_VERSION = '0.8.2';
+const APP_VERSION = '0.9.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -89,6 +89,13 @@ const els = {
   voiceHint: $('voiceHint'),
   cancelVoice: $('cancelVoice'),
   installBtn: $('installBtn'),
+  searchBtn: $('searchBtn'),
+  searchDialog: $('searchDialog'),
+  searchClose: $('searchClose'),
+  searchInput: $('searchInput'),
+  searchClear: $('searchClear'),
+  searchSummary: $('searchSummary'),
+  searchResults: $('searchResults'),
   toast: $('toast'),
   toastText: $('toastText'),
   toastAction: $('toastAction'),
@@ -217,6 +224,8 @@ function loadState() {
         .filter((x) => x && typeof x.text === 'string' && x.text.trim())
         .map((x) => {
           const item = { id: String(x.id || newId()), text: x.text, done: Boolean(x.done), createdAt: Number(x.createdAt) || now };
+          const completedAt = Number(x.completedAt);
+          if (item.done && x.completedAt !== null && x.completedAt !== undefined && Number.isFinite(completedAt)) item.completedAt = completedAt;
           const order = Number(x.order);
           if (x.order !== null && x.order !== undefined && Number.isFinite(order)) item.order = order;
           return item;
@@ -230,6 +239,8 @@ function loadState() {
             id: String(x.id || newId()), text: x.text, done: Boolean(x.done), createdAt: Number(x.createdAt) || now,
             due: x.due && dateOk(x.due.date) ? { date: x.due.date, time: timeOk(x.due.time) ? x.due.time : null } : null
           };
+          const completedAt = Number(x.completedAt);
+          if (item.done && x.completedAt !== null && x.completedAt !== undefined && Number.isFinite(completedAt)) item.completedAt = completedAt;
           const order = Number(x.order);
           if (x.order !== null && x.order !== undefined && Number.isFinite(order)) item.order = order;
           return item;
@@ -358,6 +369,179 @@ function showToast(message, { actionLabel = '', onAction = null, duration = 3200
     toastTimer = setTimeout(hideToast, duration);
   }
   els.toast.classList.add('is-visible');
+}
+
+// ───────────────────────────── Поиск по всем спискам ─────────────────────────────
+
+let searchHighlightTimer = null;
+
+function searchFold(value) {
+  return String(value ?? '').toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
+}
+
+function searchTokens(value) {
+  return searchFold(value).split(/\s+/).filter(Boolean);
+}
+
+function searchItemMatches(text, tokens) {
+  const haystack = searchFold(text);
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function appendSearchHighlight(container, text, tokens) {
+  const escaped = tokens.map((token) => [...token].map((char) => {
+    if (char === 'е') return '[её]';
+    return char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }).join('')).join('|');
+  const re = new RegExp(escaped, 'gi');
+  let last = 0;
+  let match;
+  while ((match = re.exec(text))) {
+    if (match.index > last) container.append(text.slice(last, match.index));
+    const mark = document.createElement('mark');
+    mark.textContent = match[0];
+    container.append(mark);
+    last = re.lastIndex;
+    if (match[0] === '') re.lastIndex += 1;
+  }
+  if (last < text.length) container.append(text.slice(last));
+}
+
+function searchExcerpt(text, tokens, maxLength = 260) {
+  if (text.length <= maxLength) return text;
+  const folded = searchFold(text);
+  let first = -1;
+  for (const token of tokens) {
+    const index = folded.indexOf(token);
+    if (index >= 0 && (first < 0 || index < first)) first = index;
+  }
+  const start = Math.max(0, first - 60);
+  const end = Math.min(text.length, start + maxLength);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+function renderSearchResults() {
+  if (!els.searchResults || !els.searchInput) return;
+  const raw = els.searchInput.value;
+  const tokens = searchTokens(raw);
+  els.searchClear.hidden = raw.length === 0;
+
+  if (tokens.length === 0) {
+    els.searchSummary.hidden = true;
+    els.searchSummary.textContent = '';
+    const prompt = document.createElement('p');
+    prompt.className = 'search-empty';
+    prompt.textContent = 'Введите слово или несколько слов — поиск идёт по покупкам, делам и заметкам.';
+    els.searchResults.replaceChildren(prompt);
+    return;
+  }
+
+  const groups = {};
+  let total = 0;
+  for (const mode of MODES) {
+    const sorted = mode === 'notes'
+      ? [...state.notes].sort((a, b) => b.createdAt - a.createdAt)
+      : sortedModeItems(mode);
+    groups[mode] = sorted.filter((item) => searchItemMatches(item.text, tokens));
+    total += groups[mode].length;
+  }
+
+  const nounForms = {
+    shopping: ['покупка', 'покупки', 'покупок'],
+    tasks: ['дело', 'дела', 'дел'],
+    notes: ['заметка', 'заметки', 'заметок']
+  };
+  const parts = MODES.filter((mode) => groups[mode].length)
+    .map((mode) => `${groups[mode].length} ${pluralRu(groups[mode].length, nounForms[mode])}`);
+  els.searchSummary.hidden = total === 0;
+  els.searchSummary.textContent = total ? `Найдено ${total}: ${parts.join(', ')}.` : '';
+
+  if (total === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'search-empty';
+    empty.textContent = `Ничего не найдено по запросу «${raw.trim()}». Попробуйте другое слово или его часть.`;
+    els.searchResults.replaceChildren(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const mode of MODES) {
+    const found = groups[mode];
+    if (!found.length) continue;
+    const section = document.createElement('section');
+    section.className = 'search-group';
+    section.dataset.mode = mode;
+    const heading = document.createElement('h3');
+    heading.className = 'search-group-title';
+    heading.textContent = `${CONFIG[mode].title} · ${found.length}`;
+    section.append(heading);
+    const list = document.createElement('div');
+    list.className = 'search-group-list';
+    for (const item of found) {
+      const result = document.createElement('button');
+      result.type = 'button';
+      result.className = 'search-result';
+      result.dataset.mode = mode;
+      result.dataset.id = item.id;
+      result.setAttribute('aria-label', `Перейти к пункту: ${item.text}`);
+      const text = document.createElement('span');
+      text.className = 'search-result-text';
+      appendSearchHighlight(text, searchExcerpt(item.text, tokens), tokens);
+      result.append(text);
+      const meta = [];
+      if (mode === 'shopping' && item.done) meta.push('✓ Куплено');
+      if (mode === 'tasks') {
+        if (item.done) meta.push('✓ Выполнено');
+        if (item.due) meta.push(formatDue(item.due));
+      }
+      if (mode === 'notes') meta.push(formatNoteTime(item.createdAt));
+      if (meta.length) {
+        const metaEl = document.createElement('span');
+        metaEl.className = 'search-result-meta';
+        metaEl.textContent = meta.join(' · ');
+        result.append(metaEl);
+      }
+      result.addEventListener('click', () => revealSearchResult(mode, item.id));
+      list.append(result);
+    }
+    section.append(list);
+    fragment.append(section);
+  }
+  els.searchResults.replaceChildren(fragment);
+}
+
+function openSearchDialog() {
+  if (!els.searchDialog) return;
+  if (!els.searchDialog.open) els.searchDialog.showModal();
+  renderSearchResults();
+  setTimeout(() => {
+    els.searchInput.focus();
+    els.searchInput.select();
+  }, 30);
+}
+
+function closeSearchDialog() {
+  if (els.searchDialog && els.searchDialog.open) els.searchDialog.close();
+}
+
+function clearSearchInput() {
+  els.searchInput.value = '';
+  renderSearchResults();
+  els.searchInput.focus();
+}
+
+function revealSearchResult(mode, id) {
+  closeSearchDialog();
+  setMode(mode);
+  if (searchHighlightTimer) clearTimeout(searchHighlightTimer);
+  const row = [...els.items.children].find((item) => item.dataset.id === id);
+  if (!row) return;
+  row.classList.add('is-search-hit');
+  row.scrollIntoView({ block: 'center' });
+  searchHighlightTimer = setTimeout(() => {
+    row.classList.remove('is-search-hit');
+    searchHighlightTimer = null;
+  }, 2600);
 }
 
 function lower(s) {
@@ -560,6 +744,7 @@ function renderItems() {
     for (const item of sorted) {
       const li = document.createElement('li');
       li.className = `item${item.done ? ' is-done' : ''}${freshIds.has(item.id) ? ' is-new' : ''}`;
+      li.dataset.id = item.id;
       li.append(makeCheckButton(item, mode));
       const body = document.createElement('div');
       body.className = 'item-body';
@@ -593,6 +778,7 @@ function renderItems() {
     for (const note of sorted) {
       const li = document.createElement('li');
       li.className = `note-card${freshIds.has(note.id) ? ' is-new' : ''}`;
+      li.dataset.id = note.id;
       const text = document.createElement('button');
       text.type = 'button';
       text.className = 'note-text note-edit-trigger';
@@ -620,6 +806,7 @@ function renderAll() {
   renderHeader();
   renderItems();
   renderSyncUi();
+  if (els.searchDialog && els.searchDialog.open) renderSearchResults();
 }
 
 // ───────────────────────────── Действия со списками ─────────────────────────────
@@ -2733,6 +2920,19 @@ els.calendarPref.addEventListener('change', () => {
 });
 
 els.settingsBtn.addEventListener('click', openSettingsDialog);
+els.searchBtn.addEventListener('click', openSearchDialog);
+els.searchClose.addEventListener('click', closeSearchDialog);
+els.searchInput.addEventListener('input', renderSearchResults);
+els.searchInput.addEventListener('search', renderSearchResults);
+els.searchClear.addEventListener('click', clearSearchInput);
+els.searchDialog.addEventListener('click', (event) => {
+  // Клик по затемнённому фону вокруг окна закрывает поиск.
+  if (event.target !== els.searchDialog) return;
+  const rect = els.searchDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) closeSearchDialog();
+});
 els.settingsClose.addEventListener('click', closeSettingsDialog);
 els.settingsBack.addEventListener('click', settingsGoBack);
 els.openBackup.addEventListener('click', openBackupFromSettings);
