@@ -16,7 +16,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
 const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.8.1';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -571,6 +571,12 @@ function renderItems() {
       text.setAttribute('aria-label', `Изменить: ${item.text}`);
       text.addEventListener('click', () => openEditDialog(mode, item.id));
       body.append(text);
+      if (item.done) {
+        const badge = document.createElement('span');
+        badge.className = 'done-badge';
+        badge.textContent = mode === 'shopping' ? 'Куплено' : 'Выполнено';
+        body.append(badge);
+      }
       if (mode === 'tasks' && item.due) {
         const link = makeCalendarLink(item);
         if (link) body.append(link);

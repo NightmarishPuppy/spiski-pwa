@@ -4,6 +4,8 @@
   --ink: #20272d;
   --ink-soft: #4f585d;
   --muted: #7c7d76;
+  --done-ink: #66736e;
+  --done-line: #46554f;
   --line: rgba(32, 39, 45, 0.09);
   --surface: rgba(255, 253, 248, 0.88);
   --surface-solid: #fffdf8;
@@ -200,11 +202,22 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .item.is-done .check { background: var(--accent); border-color: var(--accent); }
 .item.is-done .check svg { opacity: 1; transform: scale(1); }
 .item-body { min-width: 0; flex: 1; }
-.item-text { margin: 0; padding-top: 2px; font-size: 15.5px; line-height: 1.42; font-weight: 520; overflow-wrap: anywhere; transition: color 0.2s ease; }
+.item-text { margin: 0; padding-top: 2px; font-size: 15.5px; line-height: 1.42; font-weight: 560; overflow-wrap: anywhere; transition: color 0.2s ease; }
 .item-edit-trigger { display: block; width: 100%; padding-right: 0; padding-bottom: 0; padding-left: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
 .item-edit-trigger:hover { color: var(--accent-ink); }
 .item.is-done { background: rgba(255, 255, 255, 0.36); box-shadow: none; }
-.item.is-done .item-text { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1.4px; text-decoration-color: rgba(124, 125, 118, 0.55); }
+.item.is-done .item-text {
+  color: var(--done-ink); font-weight: 440;
+  text-decoration-line: line-through; text-decoration-thickness: 2.4px;
+  text-decoration-color: var(--done-line); text-decoration-skip-ink: none;
+}
+.done-badge {
+  display: inline-flex; align-items: center; gap: 4px; width: fit-content;
+  margin: 7px 6px 0 0; padding: 3px 9px; border: 1px solid var(--accent); border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-ink);
+  font-size: 11.5px; font-weight: 760; line-height: 1.3; letter-spacing: 0.025em;
+}
+.done-badge::before { content: '✓'; font-size: 11px; font-weight: 800; }
 .item.is-done .cal-link { opacity: 0.72; }
 .icon-btn {
   flex: none; width: 34px; height: 34px; padding: 0; display: grid; place-items: center;
@@ -599,6 +612,8 @@ a.btn { text-decoration: none; }
     --ink: #edf3ee;
     --ink-soft: #bcc8c1;
     --muted: #8d9b94;
+    --done-ink: #87968f;
+    --done-line: #b3c2ba;
     --line: rgba(235, 245, 240, 0.12);
     --surface: rgba(23, 32, 37, 0.88);
     --surface-solid: #1a2429;
