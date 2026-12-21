@@ -15,7 +15,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 
 const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.6.1';
 const MODES = ['shopping', 'tasks', 'notes'];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -28,7 +28,7 @@ const CONFIG = {
     shortPlaceholder: 'Например: масло, хлеб',
     entryLabel: 'Добавить в покупки',
     hint: 'Текст или голос. Пауза, запятая и союз «и» разделяют покупки на отдельные пункты.',
-    listeningHint: 'Говорите список. Пауза разделит продукты. Нажмите квадрат, когда закончите.',
+    listeningHint: 'Говорите список. Пауза разделит продукты. Нажмите квадрат, чтобы остановить: текст останется в поле — проверьте и исправьте.',
     clearLabel: 'Убрать купленное',
     icon: 'basket'
   },
@@ -40,7 +40,7 @@ const CONFIG = {
     shortPlaceholder: 'Например: позвонить маме',
     entryLabel: 'Добавить дело',
     hint: 'Назовите дело и время — появится ссылка в Google или Apple Календарь. Для Apple на iPad, для Windows и Android — Google.',
-    listeningHint: 'Говорите дело. Можно сделать паузу перед временем. Нажмите квадрат, когда закончите.',
+    listeningHint: 'Говорите дело. Можно сделать паузу перед временем. Нажмите квадрат, чтобы остановить: текст останется в поле — проверьте и исправьте.',
     clearLabel: 'Убрать выполненные',
     icon: 'task'
   },
@@ -52,7 +52,7 @@ const CONFIG = {
     shortPlaceholder: 'Запишите мысль…',
     entryLabel: 'Добавить заметку',
     hint: 'Мысль сохраняется целиком. Shift+Enter — новая строка. Данные остаются только на этом устройстве.',
-    listeningHint: 'Говорите мысль. Она запишется одним текстом. Нажмите квадрат, чтобы сохранить.',
+    listeningHint: 'Говорите мысль. Нажмите квадрат, чтобы остановить: текст останется в поле — проверьте и исправьте.',
     icon: 'note'
   }
 };
@@ -2246,8 +2246,8 @@ function updateListeningUi() {
   els.micBtn.classList.toggle('is-listening', listening);
   els.composer.classList.toggle('is-listening', listening);
   els.cancelVoice.hidden = !listening;
-  els.micBtn.setAttribute('aria-label', listening ? 'Завершить голосовой ввод и добавить' : 'Начать голосовой ввод');
-  els.micBtn.title = listening ? 'Готово — добавить сказанное' : 'Голосовой ввод';
+  els.micBtn.setAttribute('aria-label', listening ? 'Остановить голосовой ввод — текст останется в поле' : 'Начать голосовой ввод');
+  els.micBtn.title = listening ? 'Остановить голосовой ввод — текст останется в поле' : 'Голосовой ввод';
   els.voiceHint.textContent = listening ? CONFIG[state.activeTab].listeningHint : CONFIG[state.activeTab].hint;
   updateSendState();
 }
@@ -2357,25 +2357,24 @@ function startListening() {
     const wasDiscarding = discarding;
     resetDictationState({ restoreDraft: wasDiscarding });
     if (wasDiscarding) return;
+    if (transcript) {
+      // Не отправляем распознанное автоматически: оставляем в поле, чтобы можно было
+      // проверить и исправить текст с клавиатуры, а затем нажать «Добавить» или Enter.
+      els.entry.value = transcript;
+      drafts[state.activeTab] = transcript;
+      autoGrow();
+      updateComposerPreview(transcript);
+    }
     if (error) {
-      if (transcript) {
-        els.entry.value = transcript;
-        drafts[state.activeTab] = transcript;
-        autoGrow();
-        updateComposerPreview(transcript);
-      }
       setStatus(error, 'error');
       return;
     }
     if (transcript) {
-      const accepted = submitRaw(transcript);
-      if (!accepted) {
-        // Не удалось разобрать — оставляем текст в поле, чтобы можно было поправить вручную.
-        els.entry.value = transcript;
-        drafts[state.activeTab] = transcript;
-        autoGrow();
-        updateComposerPreview(transcript);
-      }
+      setStatus('Текст распознан. Проверьте его, при необходимости исправьте и нажмите «Добавить».', 'good');
+      try {
+        els.entry.focus();
+        els.entry.setSelectionRange(els.entry.value.length, els.entry.value.length);
+      } catch { /* фокус недоступен — можно просто нажать на поле */ }
     } else {
       setStatus('Ничего не услышал. Попробуйте ещё раз или введите текст.', '');
     }
