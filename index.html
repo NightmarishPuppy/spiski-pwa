@@ -119,6 +119,10 @@
     </main>
 
     <footer class="composer-area">
+      <div class="frequent-shopping" id="frequentShopping" hidden aria-label="Частые покупки">
+        <span class="frequent-label">Частые:</span>
+        <div class="frequent-chips" id="frequentShoppingChips"></div>
+      </div>
       <div class="preview" id="preview" hidden></div>
       <p class="status" id="status" role="status" aria-live="polite" hidden></p>
       <form class="composer" id="composer" autocomplete="off">
@@ -259,6 +263,15 @@
             <svg class="settings-row-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <p class="settings-hint" id="updateStatus" role="status" aria-live="polite" hidden></p>
+        </section>
+        <section class="settings-section" aria-labelledby="settingsTextHeading">
+          <h3 class="settings-heading" id="settingsTextHeading">Размер текста</h3>
+          <div class="text-size-control" id="textSizeControl" role="group" aria-label="Размер текста">
+            <button type="button" data-text-size="normal" aria-pressed="true">Обычный</button>
+            <button type="button" data-text-size="large" aria-pressed="false">Крупный</button>
+            <button type="button" data-text-size="xlarge" aria-pressed="false">Очень крупный</button>
+          </div>
+          <p class="settings-hint">Размер текста сохраняется на этом устройстве.</p>
         </section>
       </div>
 

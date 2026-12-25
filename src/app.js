@@ -17,7 +17,9 @@ const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
 const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
-const APP_VERSION = '0.11.0';
+const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
+const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
+const APP_VERSION = '0.12.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -85,6 +87,8 @@ const els = {
   emptyText: $('emptyText'),
   items: $('items'),
   preview: $('preview'),
+  frequentShopping: $('frequentShopping'),
+  frequentShoppingChips: $('frequentShoppingChips'),
   status: $('status'),
   composer: $('composer'),
   micBtn: $('micBtn'),
@@ -165,6 +169,7 @@ const els = {
   checkUpdateBtn: $('checkUpdateBtn'),
   appVersionLabel: $('appVersionLabel'),
   updateStatus: $('updateStatus'),
+  textSizeButtons: [...document.querySelectorAll('[data-text-size]')],
   editDialog: $('editDialog'),
   editTitle: $('editTitle'),
   editEyebrow: $('editEyebrow'),
@@ -213,6 +218,7 @@ const ICONS = {
   external: '<svg class="cal-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9.5 7H17v7.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   arrowUp: '<svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="m4 11 5-5 5 5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   arrowDown: '<svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="m4 7 5 5 5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  share: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.2c.55 4.6 2.8 6.85 7.4 7.4-4.6.55-6.85 2.8-7.4 7.4-.55-4.6-2.8-6.85-7.4-7.4 4.6-.55 6.85-2.8 7.4-7.4Z" fill="currentColor"/><path d="M18.5 16.2c.2 1.35.85 2 2.2 2.2-1.35.2-2 .85-2.2 2.2-.2-1.35-.85-2-2.2-2.2 1.35-.2 2-.85 2.2-2.2Z" fill="currentColor" opacity=".6"/></svg>',
   basket: '<svg viewBox="0 0 48 48" fill="none"><path d="M8.5 18.5h31l-3 16.2a4.4 4.4 0 0 1-4.3 3.6H15.8a4.4 4.4 0 0 1-4.3-3.6l-3-16.2Z" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round"/><path d="m16.2 18.2 7.8-11 7.8 11" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 26.5h12M18 31.5h7.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" opacity=".7"/></svg>',
   task: '<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="17" stroke="currentColor" stroke-width="2.8"/><path d="m16 24.5 5.6 5.6L32.5 19" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M38 9v7M34.5 12.5h7" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" opacity=".65"/></svg>',
@@ -292,6 +298,8 @@ const state = loadState();
 const drafts = { shopping: '', tasks: '', notes: '' };
 const freshIds = new Set(); // какие строки только что добавлены — для анимации появления
 let suppressSyncSchedule = false;
+let textSize = loadTextSize();
+let shoppingHistory = loadShoppingHistory();
 
 function saveState() {
   try {
@@ -726,6 +734,179 @@ async function runInstallPrompt() {
   refreshInstallUi();
 }
 
+// ───────────────────────────── Частые покупки ─────────────────────────────
+
+function loadShoppingHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SHOPPING_HISTORY_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((entry) => entry && typeof entry.text === 'string' && entry.text.trim())
+      .map((entry) => ({
+        text: entry.text.replace(/\s+/g, ' ').trim(),
+        count: Math.max(1, Number(entry.count) || 1),
+        lastUsed: Number(entry.lastUsed) || 0
+      }))
+      .slice(0, 80);
+  } catch { return []; }
+}
+
+function sortShoppingHistory() {
+  shoppingHistory.sort((a, b) => b.count - a.count || b.lastUsed - a.lastUsed);
+  if (shoppingHistory.length > 80) shoppingHistory.length = 80;
+}
+
+function saveShoppingHistory() {
+  try { localStorage.setItem(SHOPPING_HISTORY_KEY, JSON.stringify(shoppingHistory)); } catch { /* localStorage недоступен */ }
+}
+
+function recordShoppingPurchase(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  const key = lower(clean);
+  const existing = shoppingHistory.find((entry) => lower(entry.text) === key);
+  if (existing) {
+    existing.text = clean;
+    existing.count += 1;
+    existing.lastUsed = Date.now();
+  } else {
+    shoppingHistory.push({ text: clean, count: 1, lastUsed: Date.now() });
+  }
+  sortShoppingHistory();
+  saveShoppingHistory();
+}
+
+function seedShoppingHistoryFromDone() {
+  let changed = false;
+  for (const item of state.shopping) {
+    if (!item.done) continue;
+    const clean = String(item.text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const key = lower(clean);
+    if (!shoppingHistory.some((entry) => lower(entry.text) === key)) {
+      shoppingHistory.push({ text: clean, count: 1, lastUsed: Number(item.completedAt) || Date.now() });
+      changed = true;
+    }
+  }
+  if (changed) {
+    sortShoppingHistory();
+    saveShoppingHistory();
+  }
+}
+
+function frequentShoppingSuggestions(limit = 8) {
+  const active = new Set(state.shopping.filter((item) => !item.done).map((item) => lower(item.text)));
+  return [...shoppingHistory]
+    .filter((entry) => !active.has(lower(entry.text)))
+    .sort((a, b) => b.count - a.count || b.lastUsed - a.lastUsed)
+    .slice(0, limit);
+}
+
+function renderFrequentShopping() {
+  if (!els.frequentShopping || !els.frequentShoppingChips) return;
+  const canShow = state.activeTab === 'shopping' && !String(els.entry.value || '').trim() && !listening && !recognizer;
+  const suggestions = canShow ? frequentShoppingSuggestions() : [];
+  if (!suggestions.length) {
+    els.frequentShopping.hidden = true;
+    els.frequentShoppingChips.replaceChildren();
+    return;
+  }
+  els.frequentShopping.hidden = false;
+  const fragment = document.createDocumentFragment();
+  for (const suggestion of suggestions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'frequent-chip';
+    button.textContent = suggestion.text;
+    button.title = `Купить ещё раз · уже раз: ${suggestion.count}`;
+    button.setAttribute('aria-label', `Добавить в покупки из частых: ${suggestion.text}`);
+    button.addEventListener('click', () => {
+      const result = addShoppingItems([suggestion.text]);
+      if (result.added) {
+        saveState();
+        renderAll();
+        setStatus(`Добавлено из частых: ${suggestion.text}.`, 'good');
+      } else {
+        setStatus('Это уже есть в списке покупок.', '');
+      }
+    });
+    fragment.append(button);
+  }
+  els.frequentShoppingChips.replaceChildren(fragment);
+}
+
+// ───────────────────────────── Размер текста ─────────────────────────────
+
+function loadTextSize() {
+  try {
+    const value = localStorage.getItem(TEXT_SIZE_KEY);
+    return ['normal', 'large', 'xlarge'].includes(value) ? value : 'normal';
+  } catch { return 'normal'; }
+}
+
+function applyTextSize() {
+  document.documentElement.dataset.textSize = textSize;
+}
+
+function renderTextSizeUi() {
+  for (const button of els.textSizeButtons) {
+    const active = button.dataset.textSize === textSize;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function setTextSize(value) {
+  if (!['normal', 'large', 'xlarge'].includes(value)) return;
+  textSize = value;
+  try { localStorage.setItem(TEXT_SIZE_KEY, value); } catch { /* localStorage недоступен */ }
+  applyTextSize();
+  renderTextSizeUi();
+  renderFrequentShopping();
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* пробуем старый способ ниже */ }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    area.style.pointerEvents = 'none';
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    return copied;
+  } catch { return false; }
+}
+
+async function shareNote(id) {
+  const note = state.notes.find((item) => item.id === id);
+  if (!note) return;
+  const title = noteDisplayTitle(note);
+  const text = String(note.text || '');
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, text });
+      return;
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+    }
+  }
+  if (await copyTextToClipboard(text)) {
+    showToast('Текст заметки скопирован — вставьте его в мессенджер или письмо.');
+  } else {
+    setStatus('Не получилось поделиться заметкой. Скопируйте текст из редактора вручную.', 'error');
+  }
+}
+
 function lower(s) {
   return s.toLocaleLowerCase('ru-RU');
 }
@@ -832,6 +1013,18 @@ function makeDeleteButton(item, mode, label) {
   btn.title = label;
   btn.innerHTML = ICONS.remove;
   btn.addEventListener('click', () => deleteItem(mode, item.id));
+  return btn;
+}
+
+function makeShareButton(note) {
+  const label = `Поделиться заметкой: ${noteDisplayTitle(note)}`;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'icon-btn note-share-btn';
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+  btn.innerHTML = ICONS.share;
+  btn.addEventListener('click', () => { shareNote(note.id); });
   return btn;
 }
 
@@ -1130,7 +1323,12 @@ function renderItems() {
       time.dateTime = new Date(note.createdAt).toISOString();
       time.textContent = formatNoteTime(note.createdAt);
       metaLeft.append(time);
-      meta.append(metaLeft, makeDeleteButton(note, 'notes', 'Удалить заметку'));
+      const actions = document.createElement('div');
+      actions.className = 'note-actions';
+      const deleteButton = makeDeleteButton(note, 'notes', 'Удалить заметку');
+      deleteButton.classList.add('note-delete-btn');
+      actions.append(makeShareButton(note), deleteButton);
+      meta.append(metaLeft, actions);
       li.append(open, meta);
       fragment.append(li);
     }
@@ -1144,6 +1342,7 @@ function renderAll() {
   renderHeader();
   renderItems();
   renderSyncUi();
+  renderFrequentShopping();
   if (els.searchDialog && els.searchDialog.open) renderSearchResults();
 }
 
@@ -1158,8 +1357,12 @@ function toggleItem(mode, id) {
   const item = state[mode].find((x) => x.id === id);
   if (!item) return;
   item.done = !item.done;
-  if (item.done) item.completedAt = Date.now();
-  else delete item.completedAt;
+  if (item.done) {
+    item.completedAt = Date.now();
+    if (mode === 'shopping') recordShoppingPurchase(item.text);
+  } else {
+    delete item.completedAt;
+  }
   markItemChanged(state, mode, id);
   commit();
 }
@@ -2979,6 +3182,7 @@ function updateComposerPreview(raw = els.entry.value) {
   if (!text) {
     els.preview.hidden = true;
     els.preview.replaceChildren();
+    renderFrequentShopping();
     return;
   }
   let chips = [];
@@ -3019,6 +3223,7 @@ function updateComposerPreview(raw = els.entry.value) {
   }
   els.preview.replaceChildren(fragment);
   els.preview.hidden = false;
+  renderFrequentShopping();
 }
 
 // ───────────────────────────── Голосовой ввод (Web Speech API) ─────────────────────────────
@@ -3058,6 +3263,7 @@ function updateListeningUi() {
   els.micBtn.title = listening ? 'Остановить голосовой ввод — текст останется в поле' : 'Голосовой ввод';
   els.voiceHint.textContent = listening ? CONFIG[state.activeTab].listeningHint : CONFIG[state.activeTab].hint;
   updateSendState();
+  renderFrequentShopping();
 }
 
 function speechErrorMessage(code) {
@@ -3462,6 +3668,7 @@ window.addEventListener('appinstalled', () => {
   refreshInstallUi();
   showToast('Приложение установлено — его можно открыть с домашнего экрана');
 });
+for (const button of els.textSizeButtons) button.addEventListener('click', () => setTextSize(button.dataset.textSize));
 
 // ───────────────────────────── Старт и service worker ─────────────────────────────
 
@@ -3469,6 +3676,9 @@ els.entry.value = drafts[state.activeTab] || '';
 els.entry.readOnly = false;
 if (!SpeechRecognitionCtor) els.micBtn.classList.add('is-unsupported');
 els.appVersionLabel.textContent = `Версия ${APP_VERSION}`;
+applyTextSize();
+renderTextSizeUi();
+seedShoppingHistoryFromDone();
 renderAll();
 autoGrow();
 updateComposerPreview();
