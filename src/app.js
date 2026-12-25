@@ -17,8 +17,11 @@ const STORAGE_KEY = 'spiski-pwa.state.v1';
 const LAST_SYNC_KEY = 'spiski-pwa.last-sync.v1';
 const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.11.0';
 const MODES = ['shopping', 'tasks', 'notes'];
+const NOTE_TITLE_MAX = 70;
+const NOTE_FOLDER_MAX = 32;
+let noteFolderFilter = 'all';
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
 const CONFIG = {
@@ -75,6 +78,7 @@ const els = {
   calendarControl: $('calendarControl'),
   calendarPref: $('calendarPref'),
   clearDone: $('clearDone'),
+  noteFolders: $('noteFolders'),
   empty: $('empty'),
   emptyIcon: $('emptyIcon'),
   emptyTitle: $('emptyTitle'),
@@ -166,6 +170,10 @@ const els = {
   editEyebrow: $('editEyebrow'),
   editClose: $('editClose'),
   editForm: $('editForm'),
+  editNoteBlock: $('editNoteBlock'),
+  editNoteTitle: $('editNoteTitle'),
+  editNoteFolder: $('editNoteFolder'),
+  editNoteFolderOptions: $('editNoteFolderOptions'),
   editTextLabel: $('editTextLabel'),
   editText: $('editText'),
   editDueBlock: $('editDueBlock'),
@@ -263,7 +271,14 @@ function loadState() {
     if (Array.isArray(raw.notes)) {
       state.notes = raw.notes
         .filter((x) => x && typeof x.text === 'string' && x.text.trim())
-        .map((x) => ({ id: String(x.id || newId()), text: x.text, createdAt: Number(x.createdAt) || now }));
+        .map((x) => {
+          const note = { id: String(x.id || newId()), text: x.text, createdAt: Number(x.createdAt) || now };
+          const title = cleanInline(x.title, NOTE_TITLE_MAX);
+          const folder = cleanInline(x.folder, NOTE_FOLDER_MAX);
+          if (title) note.title = title;
+          if (folder) note.folder = folder;
+          return note;
+        });
     }
     state.sync = normalizeSyncMeta(raw.sync, state);
     return state;
@@ -402,6 +417,11 @@ function searchItemMatches(text, tokens) {
   return tokens.every((token) => haystack.includes(token));
 }
 
+function searchItemText(mode, item) {
+  if (mode === 'notes') return [item.title || '', item.folder || '', item.text || ''].join('\n');
+  return item.text || '';
+}
+
 function appendSearchHighlight(container, text, tokens) {
   const escaped = tokens.map((token) => [...token].map((char) => {
     if (char === 'е') return '[её]';
@@ -456,7 +476,7 @@ function renderSearchResults() {
     const sorted = mode === 'notes'
       ? [...state.notes].sort((a, b) => b.createdAt - a.createdAt)
       : sortedModeItems(mode);
-    groups[mode] = sorted.filter((item) => searchItemMatches(item.text, tokens));
+    groups[mode] = sorted.filter((item) => searchItemMatches(searchItemText(mode, item), tokens));
     total += groups[mode].length;
   }
 
@@ -497,7 +517,15 @@ function renderSearchResults() {
       result.className = 'search-result';
       result.dataset.mode = mode;
       result.dataset.id = item.id;
-      result.setAttribute('aria-label', `Перейти к пункту: ${item.text}`);
+      result.setAttribute('aria-label', mode === 'notes'
+        ? `Перейти к заметке: ${noteDisplayTitle(item)}`
+        : `Перейти к пункту: ${item.text}`);
+      if (mode === 'notes') {
+        const title = document.createElement('span');
+        title.className = 'search-result-title';
+        appendSearchHighlight(title, noteDisplayTitle(item), tokens);
+        result.append(title);
+      }
       const text = document.createElement('span');
       text.className = 'search-result-text';
       appendSearchHighlight(text, searchExcerpt(item.text, tokens), tokens);
@@ -508,7 +536,10 @@ function renderSearchResults() {
         if (item.done) meta.push('✓ Выполнено');
         if (item.due) meta.push(formatDue(item.due));
       }
-      if (mode === 'notes') meta.push(formatNoteTime(item.createdAt));
+      if (mode === 'notes') {
+        if (item.folder) meta.push(item.folder);
+        meta.push(formatNoteTime(item.createdAt));
+      }
       if (meta.length) {
         const metaEl = document.createElement('span');
         metaEl.className = 'search-result-meta';
@@ -740,7 +771,7 @@ function renderHeader() {
   const mode = state.activeTab;
   const cfg = CONFIG[mode];
   const forms = MODE_FORMS[mode];
-  const arr = state[mode];
+  const arr = mode === 'notes' ? filteredNotes() : state[mode];
   const done = arr.filter((x) => x.done).length;
   els.body.dataset.mode = mode;
   els.modeTitle.textContent = cfg.title;
@@ -749,7 +780,7 @@ function renderHeader() {
   els.entry.setAttribute('aria-label', cfg.entryLabel);
   if (!listening) els.voiceHint.textContent = cfg.hint;
   if (arr.length === 0) {
-    els.modeSubtitle.textContent = 'Пока пусто';
+    els.modeSubtitle.textContent = mode === 'notes' && getNoteFolderFilter() !== 'all' ? 'В папке пока пусто' : 'Пока пусто';
   } else {
     let text = `${arr.length} ${pluralRu(arr.length, forms.noun)}`;
     if (done > 0) text += ` · ${done} ${forms.done}`;
@@ -764,6 +795,7 @@ function renderHeader() {
   const canClear = mode !== 'notes' && done > 0;
   els.clearDone.hidden = !canClear;
   if (canClear) els.clearDone.textContent = `${cfg.clearLabel} (${done})`;
+  renderNoteFolders();
 }
 
 function updateEntryPlaceholder() {
@@ -881,11 +913,147 @@ function makeMoveControls(item, mode, canUp, canDown) {
   return wrap;
 }
 
+function cleanInline(value, maxLength) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxLength).trim();
+}
+
+function deriveNoteTitle(text) {
+  const firstLine = String(text || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
+  const compact = firstLine.replace(/\s+/g, ' ');
+  if (!compact) return 'Заметка';
+  if (compact.length <= 60) return compact;
+  const cut = compact.slice(0, 60);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > 25 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
+function noteDisplayTitle(note) {
+  return cleanInline(note && note.title, NOTE_TITLE_MAX) || deriveNoteTitle(note && note.text);
+}
+
+function notePreview(note) {
+  const raw = String((note && note.text) || '').trim();
+  let rest = raw;
+  const title = noteDisplayTitle(note);
+  const foldedTitle = title.toLocaleLowerCase('ru-RU');
+  const foldedRaw = raw.toLocaleLowerCase('ru-RU');
+  if (foldedTitle) {
+    if (foldedRaw.startsWith(foldedTitle)) {
+      rest = raw.slice(title.length).replace(/^[\s:—–-]+/, '');
+    } else if (foldedTitle.endsWith('…')) {
+      const prefix = foldedTitle.slice(0, -1);
+      if (foldedRaw.startsWith(prefix)) rest = raw.slice(prefix.length).replace(/^[\s:—–-]+/, '');
+    }
+  }
+  rest = rest.replace(/\s+/g, ' ').trim();
+  return rest.length > 150 ? `${rest.slice(0, 149).trimEnd()}…` : rest;
+}
+
+function listNoteFolders() {
+  const result = [];
+  const seen = new Set();
+  for (const note of state.notes) {
+    const folder = cleanInline(note.folder, NOTE_FOLDER_MAX);
+    if (!folder) continue;
+    const key = folder.toLocaleLowerCase('ru-RU');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(folder);
+  }
+  return result.sort((a, b) => a.localeCompare(b, 'ru-RU'));
+}
+
+function canonicalNoteFolder(value) {
+  const folder = cleanInline(value, NOTE_FOLDER_MAX);
+  if (!folder) return '';
+  const key = folder.toLocaleLowerCase('ru-RU');
+  return listNoteFolders().find((name) => name.toLocaleLowerCase('ru-RU') === key) || folder;
+}
+
+function getNoteFolderFilter() {
+  if (noteFolderFilter === 'all') return 'all';
+  if (noteFolderFilter === '__unfiled') {
+    if (state.notes.some((note) => !cleanInline(note.folder, NOTE_FOLDER_MAX))) return '__unfiled';
+    noteFolderFilter = 'all';
+    return 'all';
+  }
+  if (listNoteFolders().includes(noteFolderFilter)) return noteFolderFilter;
+  noteFolderFilter = 'all';
+  return 'all';
+}
+
+function filteredNotes() {
+  const sorted = [...state.notes].sort((a, b) => b.createdAt - a.createdAt);
+  const filter = getNoteFolderFilter();
+  if (filter === 'all') return sorted;
+  if (filter === '__unfiled') return sorted.filter((note) => !cleanInline(note.folder, NOTE_FOLDER_MAX));
+  const key = filter.toLocaleLowerCase('ru-RU');
+  return sorted.filter((note) => cleanInline(note.folder, NOTE_FOLDER_MAX).toLocaleLowerCase('ru-RU') === key);
+}
+
+function renderNoteFolders() {
+  if (!els.noteFolders) return;
+  if (state.activeTab !== 'notes' || state.notes.length === 0) {
+    els.noteFolders.hidden = true;
+    els.noteFolders.replaceChildren();
+    return;
+  }
+  const folders = listNoteFolders();
+  const filter = getNoteFolderFilter();
+  if (!folders.length) {
+    els.noteFolders.hidden = true;
+    els.noteFolders.replaceChildren();
+    return;
+  }
+  els.noteFolders.hidden = false;
+  const fragment = document.createDocumentFragment();
+  const addChip = (value, label, count) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `folder-chip${filter === value ? ' is-active' : ''}`;
+    button.dataset.filter = value;
+    button.setAttribute('aria-pressed', String(filter === value));
+    const name = document.createElement('span');
+    name.className = 'folder-chip-name';
+    name.textContent = label;
+    const countEl = document.createElement('span');
+    countEl.className = 'folder-chip-count';
+    countEl.textContent = String(count);
+    button.append(name, countEl);
+    button.addEventListener('click', () => {
+      noteFolderFilter = value;
+      renderAll();
+      const active = [...els.noteFolders.querySelectorAll('.folder-chip')].find((chip) => chip.dataset.filter === value);
+      if (active) active.focus();
+    });
+    fragment.append(button);
+  };
+  addChip('all', 'Все', state.notes.length);
+  const unfiled = state.notes.filter((note) => !cleanInline(note.folder, NOTE_FOLDER_MAX)).length;
+  if (unfiled > 0) addChip('__unfiled', 'Без папки', unfiled);
+  for (const folder of folders) {
+    const key = folder.toLocaleLowerCase('ru-RU');
+    const count = state.notes.filter((note) => cleanInline(note.folder, NOTE_FOLDER_MAX).toLocaleLowerCase('ru-RU') === key).length;
+    addChip(folder, folder, count);
+  }
+  els.noteFolders.replaceChildren(fragment);
+}
+
 function renderItems() {
   const mode = state.activeTab;
-  const arr = state[mode];
+  const arr = mode === 'notes' ? filteredNotes() : state[mode];
   els.empty.hidden = arr.length > 0;
-  if (arr.length === 0) renderEmpty(mode);
+  if (arr.length === 0) {
+    renderEmpty(mode);
+    if (mode === 'notes') {
+      const filter = getNoteFolderFilter();
+      if (filter !== 'all') {
+        els.emptyTitle.textContent = filter === '__unfiled' ? 'В «Без папки» пока пусто' : `В папке «${filter}» пока пусто`;
+        els.emptyText.textContent = 'Новая заметка, добавленная при выбранной папке, попадёт сюда.';
+      }
+    }
+  }
   const fragment = document.createDocumentFragment();
 
   if (mode === 'shopping' || mode === 'tasks') {
@@ -925,26 +1093,45 @@ function renderItems() {
       fragment.append(li);
     }
   } else {
-    const sorted = [...arr].sort((a, b) => b.createdAt - a.createdAt);
-    for (const note of sorted) {
+    for (const note of arr) {
       const li = document.createElement('li');
       li.className = `note-card${freshIds.has(note.id) ? ' is-new' : ''}`;
       li.dataset.id = note.id;
-      const text = document.createElement('button');
-      text.type = 'button';
-      text.className = 'note-text note-edit-trigger';
-      text.textContent = note.text;
-      text.title = 'Нажмите, чтобы изменить';
-      text.setAttribute('aria-label', `Изменить заметку: ${note.text}`);
-      text.addEventListener('click', () => openEditDialog('notes', note.id));
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'note-open note-edit-trigger';
+      open.title = 'Нажмите, чтобы открыть или изменить';
+      open.setAttribute('aria-label', `Изменить заметку: ${noteDisplayTitle(note)}`);
+      const title = document.createElement('span');
+      title.className = 'note-title';
+      title.textContent = noteDisplayTitle(note);
+      open.append(title);
+      const excerptText = notePreview(note);
+      if (excerptText) {
+        const excerpt = document.createElement('span');
+        excerpt.className = 'note-excerpt';
+        excerpt.textContent = excerptText;
+        open.append(excerpt);
+      }
+      open.addEventListener('click', () => openEditDialog('notes', note.id));
       const meta = document.createElement('div');
       meta.className = 'note-meta';
+      const metaLeft = document.createElement('div');
+      metaLeft.className = 'note-meta-left';
+      const folderName = cleanInline(note.folder, NOTE_FOLDER_MAX);
+      if (folderName) {
+        const folder = document.createElement('span');
+        folder.className = 'note-folder';
+        folder.textContent = folderName;
+        metaLeft.append(folder);
+      }
       const time = document.createElement('time');
       time.className = 'note-date';
       time.dateTime = new Date(note.createdAt).toISOString();
       time.textContent = formatNoteTime(note.createdAt);
-      meta.append(time, makeDeleteButton(note, 'notes', 'Удалить заметку'));
-      li.append(text, meta);
+      metaLeft.append(time);
+      meta.append(metaLeft, makeDeleteButton(note, 'notes', 'Удалить заметку'));
+      li.append(open, meta);
       fragment.append(li);
     }
   }
@@ -1057,6 +1244,19 @@ function openEditDialog(mode, id) {
   els.editText.value = item.text;
   els.editText.classList.toggle('is-note', mode === 'notes');
   els.editText.rows = mode === 'notes' ? 6 : 1;
+  els.editNoteBlock.hidden = mode !== 'notes';
+  if (mode === 'notes') {
+    els.editNoteTitle.value = noteDisplayTitle(item);
+    els.editNoteFolder.value = cleanInline(item.folder, NOTE_FOLDER_MAX);
+    els.editNoteFolderOptions.replaceChildren(...listNoteFolders().map((folder) => {
+      const option = document.createElement('option');
+      option.value = folder;
+      return option;
+    }));
+  } else {
+    els.editNoteTitle.value = '';
+    els.editNoteFolder.value = '';
+  }
   els.editDueBlock.hidden = mode !== 'tasks';
   if (mode === 'tasks') {
     els.editDueDate.value = item.due ? item.due.date : '';
@@ -1116,7 +1316,18 @@ function saveEditedItem() {
       nextDue = { date, time: /^\d{2}:\d{2}$/.test(time) ? time : null };
     }
   }
+  let nextNoteTitle = '';
+  let nextNoteFolder = '';
+  if (mode === 'notes') {
+    nextNoteTitle = cleanInline(els.editNoteTitle.value, NOTE_TITLE_MAX);
+    nextNoteFolder = canonicalNoteFolder(els.editNoteFolder.value);
+  }
   let changed = text !== item.text;
+  if (mode === 'notes') {
+    const oldTitle = cleanInline(item.title, NOTE_TITLE_MAX);
+    const oldFolder = cleanInline(item.folder, NOTE_FOLDER_MAX);
+    if (nextNoteTitle !== oldTitle || nextNoteFolder !== oldFolder) changed = true;
+  }
   if (mode === 'tasks') {
     const oldDue = item.due || null;
     if (JSON.stringify(oldDue) !== JSON.stringify(nextDue)) changed = true;
@@ -1127,6 +1338,12 @@ function saveEditedItem() {
     return;
   }
   item.text = text;
+  if (mode === 'notes') {
+    if (nextNoteTitle) item.title = nextNoteTitle;
+    else delete item.title;
+    if (nextNoteFolder) item.folder = nextNoteFolder;
+    else delete item.folder;
+  }
   markItemChanged(state, mode, id);
   commit();
   closeEditDialog();
@@ -1261,14 +1478,16 @@ function submitRaw(raw) {
     setStatus('Пустая заметка. Напишите или продиктуйте мысль.', 'error');
     return false;
   }
-  const note = { id: newId(), text: noteText, createdAt: Date.now() };
+  const note = { id: newId(), text: noteText, createdAt: Date.now(), title: deriveNoteTitle(noteText) };
+  const currentFolder = getNoteFolderFilter();
+  if (currentFolder !== 'all' && currentFolder !== '__unfiled') note.folder = currentFolder;
   state.notes.push(note);
   markItemChanged(state, 'notes', note.id);
   freshIds.add(note.id);
   saveState();
   renderAll();
   clearComposerDraft();
-  setStatus('Заметка сохранена — только на этом устройстве.', 'good');
+  setStatus(note.folder ? `Заметка сохранена в папку «${note.folder}» — только на этом устройстве.` : 'Заметка сохранена — только на этом устройстве.', 'good');
   return true;
 }
 
@@ -2262,6 +2481,10 @@ function docsToRemote(collection, snapshot) {
       item.due = data.due && typeof data.due.date === 'string'
         ? { date: data.due.date, time: typeof data.due.time === 'string' ? data.due.time : null }
         : null;
+    }
+    if (collection === 'notes') {
+      if (typeof data.title === 'string' && data.title.trim()) item.title = data.title.trim();
+      if (typeof data.folder === 'string' && data.folder.trim()) item.folder = data.folder.trim();
     }
     records.push(item);
   });

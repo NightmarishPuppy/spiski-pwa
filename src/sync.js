@@ -96,13 +96,22 @@ export function localToRemote(collection, item, updatedAt) {
       ? { date: item.due.date, time: typeof item.due.time === 'string' ? item.due.time : null }
       : null;
   }
+  if (collection === 'notes') {
+    if (typeof item.title === 'string' && item.title.trim()) doc.title = item.title;
+    if (typeof item.folder === 'string' && item.folder.trim()) doc.folder = item.folder;
+  }
   return doc;
 }
 
 /** Документ Firestore → элемент локального состояния (без служебных полей). */
 export function remoteToLocal(collection, doc) {
   const base = { id: doc.id, text: String(doc.text ?? ''), createdAt: Number(doc.createdAt) || 0 };
-  if (collection === 'notes') return base;
+  if (collection === 'notes') {
+    const note = { ...base };
+    if (typeof doc.title === 'string' && doc.title.trim()) note.title = doc.title.trim();
+    if (typeof doc.folder === 'string' && doc.folder.trim()) note.folder = doc.folder.trim();
+    return note;
+  }
   const item = { ...base, done: Boolean(doc.done) };
   if (item.done && Number.isFinite(doc.completedAt)) item.completedAt = doc.completedAt;
   if (doc.order !== null && doc.order !== undefined && Number.isFinite(Number(doc.order))) item.order = Number(doc.order);

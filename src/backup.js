@@ -17,6 +17,8 @@
 export const BACKUP_FORMAT = 'spiski-backup';
 export const BACKUP_VERSION = 1;
 export const MAX_BACKUP_CHARS = 5 * 1024 * 1024;
+const NOTE_TITLE_MAX = 70;
+const NOTE_FOLDER_MAX = 32;
 
 const CALENDAR_PREFS = ['auto', 'google', 'apple'];
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -71,6 +73,11 @@ function cleanText(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
+function cleanNoteField(value, maxLength) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxLength).trim();
+}
+
 function cleanOrder(value) {
   if (value === null || value === undefined) return null;
   const order = Number(value);
@@ -97,7 +104,12 @@ function cloneTask(item) {
 }
 
 function cloneNote(item) {
-  return { id: item.id, text: item.text, createdAt: Number(item.createdAt) || 0 };
+  const copy = { id: item.id, text: item.text, createdAt: Number(item.createdAt) || 0 };
+  const title = cleanNoteField(item.title, NOTE_TITLE_MAX);
+  const folder = cleanNoteField(item.folder, NOTE_FOLDER_MAX);
+  if (title) copy.title = title;
+  if (folder) copy.folder = folder;
+  return copy;
 }
 
 function cloneData(data) {
@@ -221,7 +233,12 @@ function validateNotes(raw, { nowMs, newId }) {
     let id = cleanId(item.id);
     if (!id || used.has(id)) id = newId();
     used.add(id);
-    result.push({ id, text, createdAt: cleanStamp(item.createdAt) ?? nowMs });
+    const copy = { id, text, createdAt: cleanStamp(item.createdAt) ?? nowMs };
+    const title = cleanNoteField(item.title, NOTE_TITLE_MAX);
+    const folder = cleanNoteField(item.folder, NOTE_FOLDER_MAX);
+    if (title) copy.title = title;
+    if (folder) copy.folder = folder;
+    result.push(copy);
   }
   return { ok: true, items: result };
 }

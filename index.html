@@ -107,6 +107,8 @@
           </div>
         </header>
 
+        <div class="note-folders" id="noteFolders" role="group" aria-label="Папки заметок" hidden></div>
+
         <div class="empty" id="empty" hidden>
           <div class="empty-art" id="emptyIcon" aria-hidden="true"></div>
           <h3 id="emptyTitle"></h3>
@@ -332,6 +334,14 @@
         </button>
       </header>
       <form id="editForm" class="edit-form" novalidate>
+        <div id="editNoteBlock" hidden>
+          <label class="edit-label" for="editNoteTitle">Название</label>
+          <input class="edit-input edit-input-title" id="editNoteTitle" type="text" maxlength="70" autocomplete="off" placeholder="Коротко, о чём заметка">
+          <label class="edit-label edit-label-folder" for="editNoteFolder">Папка</label>
+          <input class="edit-input" id="editNoteFolder" type="text" maxlength="32" autocomplete="off" list="editNoteFolderOptions" placeholder="Без папки">
+          <datalist id="editNoteFolderOptions"></datalist>
+          <p class="edit-note-hint">Папку можно выбрать из списка или написать новую. Пустое поле — «Без папки».</p>
+        </div>
         <label class="edit-label" for="editText" id="editTextLabel">Текст</label>
         <textarea class="edit-input" id="editText" rows="1" maxlength="5000"></textarea>
         <div id="editDueBlock" hidden>
