@@ -671,6 +671,21 @@ a.btn { text-decoration: none; }
 .edit-due-hint { color: var(--muted); font-size: calc(12px * var(--font-scale)); line-height: 1.4; }
 .edit-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
 
+/* Чтение заметки: полный текст без полей редактирования */
+.note-read-sheet { width: min(calc(100vw - 28px), 640px); }
+.note-read-sheet:focus { outline: none; }
+.note-read-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.note-read-text {
+  margin: 18px 0 0;
+  font-size: calc(17px * var(--font-scale));
+  line-height: 1.72;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.note-read-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.note-read-actions .btn { flex: 1 1 160px; }
+
 /* Размер текста */
 .text-size-control { display: flex; flex-wrap: wrap; gap: 6px; }
 .text-size-control button {

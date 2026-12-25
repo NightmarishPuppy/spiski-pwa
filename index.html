@@ -332,6 +332,32 @@
     <input type="file" id="backupFile" accept=".json,application/json" hidden>
   </dialog>
 
+  <!-- Чтение заметки: нажатие на карточку открывает её для чтения, а не для правки. -->
+  <dialog class="sheet note-read-sheet" id="noteReadDialog" aria-label="Заметка" tabindex="-1">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div class="sheet-title-group">
+          <div>
+            <p class="sheet-eyebrow">Заметка</p>
+            <h2 id="noteReadTitle">Заметка</h2>
+          </div>
+        </div>
+        <button class="sheet-close" id="noteReadClose" type="button" aria-label="Закрыть заметку" title="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="note-read-meta">
+        <span class="note-folder" id="noteReadFolder" hidden></span>
+        <time class="note-date" id="noteReadDate"></time>
+      </div>
+      <div class="note-read-text" id="noteReadText"></div>
+      <div class="note-read-actions">
+        <button class="btn btn-primary" id="noteReadEdit" type="button">Редактировать</button>
+        <button class="btn btn-soft" id="noteReadShare" type="button">Поделиться</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Редактирование одного пункта: текст, а для дел — ручная дата и время. -->
   <dialog class="sheet edit-sheet" id="editDialog" aria-labelledby="editTitle">
     <div class="sheet-inner">

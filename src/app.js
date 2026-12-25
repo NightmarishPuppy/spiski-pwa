@@ -19,7 +19,7 @@ const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
 const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
-const APP_VERSION = '0.12.1';
+const APP_VERSION = '0.13.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -170,6 +170,14 @@ const els = {
   appVersionLabel: $('appVersionLabel'),
   updateStatus: $('updateStatus'),
   textSizeButtons: [...document.querySelectorAll('[data-text-size]')],
+  noteReadDialog: $('noteReadDialog'),
+  noteReadClose: $('noteReadClose'),
+  noteReadTitle: $('noteReadTitle'),
+  noteReadFolder: $('noteReadFolder'),
+  noteReadDate: $('noteReadDate'),
+  noteReadText: $('noteReadText'),
+  noteReadEdit: $('noteReadEdit'),
+  noteReadShare: $('noteReadShare'),
   editDialog: $('editDialog'),
   editTitle: $('editTitle'),
   editEyebrow: $('editEyebrow'),
@@ -1310,9 +1318,9 @@ function renderItems() {
       li.dataset.id = note.id;
       const open = document.createElement('button');
       open.type = 'button';
-      open.className = 'note-open note-edit-trigger';
-      open.title = 'Нажмите, чтобы открыть или изменить';
-      open.setAttribute('aria-label', `Изменить заметку: ${noteDisplayTitle(note)}`);
+      open.className = 'note-open';
+      open.title = 'Нажмите, чтобы прочитать';
+      open.setAttribute('aria-label', `Открыть заметку для чтения: ${noteDisplayTitle(note)}`);
       const title = document.createElement('span');
       title.className = 'note-title';
       title.textContent = noteDisplayTitle(note);
@@ -1324,7 +1332,7 @@ function renderItems() {
         excerpt.textContent = excerptText;
         open.append(excerpt);
       }
-      open.addEventListener('click', () => openEditDialog('notes', note.id));
+      open.addEventListener('click', () => openNoteReadDialog(note.id));
       const meta = document.createElement('div');
       meta.className = 'note-meta';
       const metaLeft = document.createElement('div');
@@ -1444,6 +1452,8 @@ function deleteItem(mode, id) {
 
 // ───────────────────────────── Редактирование пункта ─────────────────────────────
 let editingItem = null;
+let editReturnToReadId = null;
+let readingNoteId = null;
 let renamingFolder = null;
 
 function showFolderError(message) {
@@ -1522,10 +1532,53 @@ function dateInputValue(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function openEditDialog(mode, id) {
+// ───────────────────────────── Чтение заметки ─────────────────────────────
+
+function renderNoteReadDialog(note) {
+  const title = noteDisplayTitle(note);
+  // Если название не задавали отдельно, оно просто повторяет начало текста —
+  // в окне чтения заголовок не нужен, начинаем сразу с полного текста.
+  const explicitTitle = cleanInline(note.title, NOTE_TITLE_MAX);
+  els.noteReadTitle.textContent = title;
+  els.noteReadTitle.hidden = !explicitTitle || explicitTitle === deriveNoteTitle(note.text);
+  els.noteReadDialog.setAttribute('aria-label', `Заметка: ${title}`);
+  const folder = cleanInline(note.folder, NOTE_FOLDER_MAX);
+  els.noteReadFolder.textContent = folder;
+  els.noteReadFolder.hidden = !folder;
+  const created = new Date(note.createdAt);
+  els.noteReadDate.dateTime = created.toISOString();
+  els.noteReadDate.textContent = formatNoteTime(note.createdAt);
+  els.noteReadText.textContent = String(note.text || '');
+}
+
+function openNoteReadDialog(id) {
+  const note = state.notes.find((x) => x.id === id);
+  if (!note) return;
+  readingNoteId = id;
+  renderNoteReadDialog(note);
+  if (!els.noteReadDialog.open) els.noteReadDialog.showModal();
+  els.noteReadDialog.scrollTop = 0;
+  els.noteReadDialog.focus({ preventScroll: true });
+}
+
+function closeNoteReadDialog() {
+  readingNoteId = null;
+  if (els.noteReadDialog.open) els.noteReadDialog.close();
+}
+
+function editReadingNote() {
+  const id = readingNoteId;
+  if (!id) return;
+  readingNoteId = null;
+  if (els.noteReadDialog.open) els.noteReadDialog.close();
+  openEditDialog('notes', id, { fromRead: true });
+}
+
+function openEditDialog(mode, id, { fromRead = false } = {}) {
   const item = state[mode].find((x) => x.id === id);
   if (!item) return;
   editingItem = { mode, id };
+  editReturnToReadId = fromRead && mode === 'notes' ? id : null;
   els.editEyebrow.textContent = mode === 'notes' ? 'Заметка' : 'Редактирование';
   els.editTitle.textContent = mode === 'tasks' ? 'Изменить дело' : mode === 'shopping' ? 'Изменить покупку' : 'Изменить заметку';
   els.editTextLabel.textContent = mode === 'notes' ? 'Текст заметки' : 'Текст';
@@ -3638,6 +3691,10 @@ els.editDialog.addEventListener('close', () => {
   if (els.editDialog.open) return;
   editingItem = null;
   showEditError('');
+  // Если редактировали заметку из режима чтения — возвращаемся к ней с обновлённым текстом.
+  const returnId = editReturnToReadId;
+  editReturnToReadId = null;
+  if (returnId && state.notes.some((x) => x.id === returnId)) openNoteReadDialog(returnId);
 });
 els.editDialog.addEventListener('click', (event) => {
   // Клик по затемнённому фону закрывает редактор без сохранения.
@@ -3646,6 +3703,22 @@ els.editDialog.addEventListener('click', (event) => {
   const inside = event.clientX >= rect.left && event.clientX <= rect.right
     && event.clientY >= rect.top && event.clientY <= rect.bottom;
   if (!inside) closeEditDialog();
+});
+els.noteReadClose.addEventListener('click', closeNoteReadDialog);
+els.noteReadEdit.addEventListener('click', editReadingNote);
+els.noteReadShare.addEventListener('click', () => {
+  if (readingNoteId) shareNote(readingNoteId);
+});
+els.noteReadDialog.addEventListener('close', () => {
+  if (!els.noteReadDialog.open) readingNoteId = null;
+});
+els.noteReadDialog.addEventListener('click', (event) => {
+  // Клик по затемнённому фону закрывает окно чтения.
+  if (event.target !== els.noteReadDialog) return;
+  const rect = els.noteReadDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) closeNoteReadDialog();
 });
 els.folderForm.addEventListener('submit', (event) => {
   event.preventDefault();
