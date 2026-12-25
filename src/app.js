@@ -19,7 +19,7 @@ const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
 const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.12.1';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -179,6 +179,14 @@ const els = {
   editNoteTitle: $('editNoteTitle'),
   editNoteFolder: $('editNoteFolder'),
   editNoteFolderOptions: $('editNoteFolderOptions'),
+  folderDialog: $('folderDialog'),
+  folderForm: $('folderForm'),
+  folderDialogClose: $('folderDialogClose'),
+  folderNameInput: $('folderNameInput'),
+  folderDialogHint: $('folderDialogHint'),
+  folderError: $('folderError'),
+  folderSave: $('folderSave'),
+  folderCancel: $('folderCancel'),
   editTextLabel: $('editTextLabel'),
   editText: $('editText'),
   editDueBlock: $('editDueBlock'),
@@ -1229,6 +1237,16 @@ function renderNoteFolders() {
     const key = folder.toLocaleLowerCase('ru-RU');
     const count = state.notes.filter((note) => cleanInline(note.folder, NOTE_FOLDER_MAX).toLocaleLowerCase('ru-RU') === key).length;
     addChip(folder, folder, count);
+    if (filter !== 'all' && filter !== '__unfiled' && filter.toLocaleLowerCase('ru-RU') === key) {
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'folder-rename-btn';
+      rename.textContent = '✎ Переименовать';
+      rename.title = `Переименовать папку «${folder}»`;
+      rename.setAttribute('aria-label', `Переименовать папку «${folder}»`);
+      rename.addEventListener('click', () => openFolderRenameDialog(folder));
+      fragment.append(rename);
+    }
   }
   els.noteFolders.replaceChildren(fragment);
 }
@@ -1426,6 +1444,73 @@ function deleteItem(mode, id) {
 
 // ───────────────────────────── Редактирование пункта ─────────────────────────────
 let editingItem = null;
+let renamingFolder = null;
+
+function showFolderError(message) {
+  if (!els.folderError) return;
+  els.folderError.textContent = message || '';
+  els.folderError.hidden = !message;
+}
+
+function openFolderRenameDialog(folder) {
+  const name = cleanInline(folder, NOTE_FOLDER_MAX);
+  if (!name || !listNoteFolders().includes(name)) return;
+  renamingFolder = name;
+  els.folderNameInput.value = name;
+  els.folderDialogHint.textContent = `Все заметки из папки «${name}» переедут в папку с новым названием.`;
+  showFolderError('');
+  if (!els.folderDialog.open) els.folderDialog.showModal();
+  els.folderNameInput.focus();
+  try { els.folderNameInput.select(); } catch { /* поле могло быть ещё не активно */ }
+}
+
+function closeFolderRenameDialog() {
+  renamingFolder = null;
+  showFolderError('');
+  if (els.folderDialog && els.folderDialog.open) els.folderDialog.close();
+}
+
+function applyFolderRename() {
+  if (!renamingFolder) return;
+  const oldName = renamingFolder;
+  const newName = cleanInline(els.folderNameInput.value, NOTE_FOLDER_MAX);
+  if (!newName) {
+    showFolderError('Название папки не может быть пустым.');
+    els.folderNameInput.focus();
+    return;
+  }
+  const oldKey = oldName.toLocaleLowerCase('ru-RU');
+  const newKey = newName.toLocaleLowerCase('ru-RU');
+  const sameNameFolder = listNoteFolders().find((folder) => {
+    const key = folder.toLocaleLowerCase('ru-RU');
+    return key === newKey && key !== oldKey;
+  });
+  if (sameNameFolder) {
+    showFolderError(`Папка «${sameNameFolder}» уже есть. Выберите другое название.`);
+    els.folderNameInput.focus();
+    return;
+  }
+  if (newName === oldName) {
+    closeFolderRenameDialog();
+    return;
+  }
+  let changed = 0;
+  for (const note of state.notes) {
+    if (cleanInline(note.folder, NOTE_FOLDER_MAX).toLocaleLowerCase('ru-RU') !== oldKey) continue;
+    if (note.folder === newName) continue;
+    note.folder = newName;
+    markItemChanged(state, 'notes', note.id);
+    changed += 1;
+  }
+  if (!changed) {
+    closeFolderRenameDialog();
+    return;
+  }
+  noteFolderFilter = newName;
+  commit();
+  closeFolderRenameDialog();
+  setStatus(`Папка переименована: «${oldName}» → «${newName}».`, 'good');
+}
 
 function showEditError(message) {
   if (!els.editError) return;
@@ -3561,6 +3646,24 @@ els.editDialog.addEventListener('click', (event) => {
   const inside = event.clientX >= rect.left && event.clientX <= rect.right
     && event.clientY >= rect.top && event.clientY <= rect.bottom;
   if (!inside) closeEditDialog();
+});
+els.folderForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  applyFolderRename();
+});
+els.folderDialogClose.addEventListener('click', closeFolderRenameDialog);
+els.folderCancel.addEventListener('click', closeFolderRenameDialog);
+els.folderNameInput.addEventListener('input', () => showFolderError(''));
+els.folderDialog.addEventListener('close', () => {
+  renamingFolder = null;
+  showFolderError('');
+});
+els.folderDialog.addEventListener('click', (event) => {
+  if (event.target !== els.folderDialog) return;
+  const rect = els.folderDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) closeFolderRenameDialog();
 });
 els.settingsDialog.addEventListener('close', () => {
   pendingBackup = null;

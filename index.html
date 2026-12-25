@@ -437,6 +437,32 @@
     </div>
   </dialog>
 
+  <dialog class="sheet folder-sheet" id="folderDialog" aria-labelledby="folderDialogTitle">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div class="sheet-title-group">
+          <div>
+            <p class="sheet-eyebrow">Заметки</p>
+            <h2 id="folderDialogTitle">Переименовать папку</h2>
+          </div>
+        </div>
+        <button class="sheet-close" id="folderDialogClose" type="button" aria-label="Закрыть без изменений" title="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <form id="folderForm" class="edit-form" novalidate>
+        <p class="sheet-text" id="folderDialogHint"></p>
+        <label class="edit-label" for="folderNameInput">Название папки</label>
+        <input class="edit-input" id="folderNameInput" type="text" maxlength="32" autocomplete="off" placeholder="Например: Идеи">
+        <p class="backup-error" id="folderError" role="alert" hidden></p>
+        <div class="edit-actions">
+          <button class="btn btn-primary btn-wide" id="folderSave" type="submit">Переименовать</button>
+          <button class="btn btn-ghost btn-wide" id="folderCancel" type="button">Отмена</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <!-- Пошаговый мастер входа: блокирует экран, пока идёт вход и первая синхронизация. -->
   <dialog class="wizard" id="authWizard" aria-labelledby="authWizardTitle">
     <div class="wizard-inner">
