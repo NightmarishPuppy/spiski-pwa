@@ -163,6 +163,27 @@
         </button>
       </header>
 
+      <!-- Настройки в Telegram: только повседневное. Синхронизация, резервная копия и PWA — в «Дополнительно». -->
+      <div id="settingsTelegramHomeView" hidden>
+        <section class="settings-section settings-section-first" aria-labelledby="settingsTextHeadingTelegram">
+          <h3 class="settings-heading" id="settingsTextHeadingTelegram">Размер текста</h3>
+          <div class="text-size-control" id="textSizeControlTelegram" role="group" aria-label="Размер текста">
+            <button type="button" data-text-size="normal" aria-pressed="true">Обычный</button>
+            <button type="button" data-text-size="large" aria-pressed="false">Крупный</button>
+            <button type="button" data-text-size="xlarge" aria-pressed="false">Очень крупный</button>
+          </div>
+          <p class="settings-hint">Размер сохраняется на этом устройстве и действует во всех списках и заметках.</p>
+        </section>
+        <p class="settings-telegram-theme">Оформление — как в Telegram: светлая или тёмная тема включается автоматически.</p>
+        <button class="settings-more-btn" id="openAdvancedSettings" type="button">
+          <span class="settings-more-copy">
+            <span class="settings-more-title">Дополнительно</span>
+            <span class="settings-more-sub">Синхронизация · Резервная копия · Приложение</span>
+          </span>
+          <svg class="settings-row-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+
       <div id="settingsHomeView">
         <section class="settings-section" aria-labelledby="settingsDataHeading">
           <h3 class="settings-heading" id="settingsDataHeading">Данные</h3>
@@ -265,7 +286,7 @@
           </button>
           <p class="settings-hint" id="updateStatus" role="status" aria-live="polite" hidden></p>
         </section>
-        <section class="settings-section" aria-labelledby="settingsTextHeading">
+        <section class="settings-section" id="settingsTextSection" aria-labelledby="settingsTextHeading">
           <h3 class="settings-heading" id="settingsTextHeading">Размер текста</h3>
           <div class="text-size-control" id="textSizeControl" role="group" aria-label="Размер текста">
             <button type="button" data-text-size="normal" aria-pressed="true">Обычный</button>

@@ -23,7 +23,7 @@ const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
 const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
-const APP_VERSION = '0.14.0';
+const APP_VERSION = '0.15.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -130,6 +130,9 @@ const els = {
   settingsClose: $('settingsClose'),
   settingsBack: $('settingsBack'),
   settingsHomeView: $('settingsHomeView'),
+  settingsTelegramHomeView: $('settingsTelegramHomeView'),
+  openAdvancedSettings: $('openAdvancedSettings'),
+  settingsTextSection: $('settingsTextSection'),
   settingsTitle: $('settingsTitle'),
   settingsEyebrow: $('settingsEyebrow'),
   openBackup: $('openBackup'),
@@ -1904,15 +1907,27 @@ function showBackupError(message) {
 function setSettingsView(view) {
   settingsView = view;
   const home = view === 'home';
+  const advanced = view === 'advanced';
   const importScreen = view === 'confirm' || view === 'replace';
-  els.settingsHomeView.hidden = !home;
+  // В Telegram на первом экране только повседневные настройки; полный экран — в «Дополнительно».
+  els.settingsTelegramHomeView.hidden = !(telegramActive && home);
+  els.settingsHomeView.hidden = !(advanced || (!telegramActive && home));
+  if (els.settingsTextSection) els.settingsTextSection.hidden = telegramActive;
   els.backupMenuView.hidden = view !== 'menu';
   els.backupImportView.hidden = !importScreen;
   els.backupChoiceView.hidden = view !== 'confirm';
   els.backupReplaceView.hidden = view !== 'replace';
   els.settingsBack.hidden = home;
-  els.settingsTitle.textContent = home ? 'Настройки' : 'Резервная копия';
-  els.settingsEyebrow.textContent = home ? 'Приложение «Списки»' : 'Настройки · данные';
+  if (home) {
+    els.settingsTitle.textContent = 'Настройки';
+    els.settingsEyebrow.textContent = 'Приложение «Списки»';
+  } else if (advanced) {
+    els.settingsTitle.textContent = 'Дополнительно';
+    els.settingsEyebrow.textContent = 'Настройки · ещё';
+  } else {
+    els.settingsTitle.textContent = 'Резервная копия';
+    els.settingsEyebrow.textContent = 'Настройки · данные';
+  }
   showBackupError('');
 }
 
@@ -1937,8 +1952,12 @@ function closeSettingsDialog() {
 }
 
 function settingsGoBack() {
-  if (settingsView === 'menu') {
+  if (settingsView === 'advanced') {
     setSettingsView('home');
+    return;
+  }
+  if (settingsView === 'menu') {
+    setSettingsView(telegramActive ? 'advanced' : 'home');
     return;
   }
   // Из подтверждения импорта возвращаемся в меню резервной копии.
@@ -3691,6 +3710,7 @@ els.searchDialog.addEventListener('click', (event) => {
 els.settingsClose.addEventListener('click', closeSettingsDialog);
 els.settingsBack.addEventListener('click', settingsGoBack);
 els.openBackup.addEventListener('click', openBackupFromSettings);
+els.openAdvancedSettings.addEventListener('click', () => setSettingsView('advanced'));
 els.backupSave.addEventListener('click', saveBackupFile);
 els.backupPick.addEventListener('click', () => els.backupFile.click());
 els.backupFile.addEventListener('change', async () => {

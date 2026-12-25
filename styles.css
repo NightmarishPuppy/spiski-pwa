@@ -526,6 +526,24 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 
 /* Главный экран настроек */
 .settings-section { margin-top: 18px; }
+.settings-section-first { margin-top: 16px; }
+.settings-telegram-theme {
+  margin: 20px 2px 0; color: var(--muted);
+  font-size: calc(12px * var(--font-scale)); line-height: 1.5;
+}
+.settings-more-btn {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  margin-top: 26px; padding: 14px 2px 2px;
+  border: 0; border-top: 1px solid var(--line); background: transparent;
+  color: var(--muted); text-align: left; cursor: pointer;
+  transition: color 0.18s ease;
+}
+.settings-more-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.settings-more-title { font-size: calc(13px * var(--font-scale)); font-weight: 700; color: var(--ink-soft); transition: color 0.18s ease; }
+.settings-more-sub { font-size: calc(11px * var(--font-scale)); line-height: 1.35; }
+.settings-more-btn:hover { color: var(--ink); }
+.settings-more-btn:hover .settings-more-title { color: var(--ink); }
+.settings-more-btn .settings-row-go { width: 16px; height: 16px; }
 .settings-heading {
   margin: 0 0 8px 2px; font-size: calc(11.5px * var(--font-scale)); font-weight: 750;
   letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);

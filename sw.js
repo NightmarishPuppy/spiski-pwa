@@ -1,5 +1,5 @@
 // Service worker: network-first для свежести при разработке, cache fallback для офлайна.
-const CACHE = 'spiski-shell-v0.14.0';
+const CACHE = 'spiski-shell-v0.15.0';
 const ASSETS = [
   './',
   './index.html',
