@@ -10,6 +10,10 @@ import {
   updateSyncMetaAfterBulkChange, remoteToLocal
 } from './sync.js';
 import { FIREBASE_CONFIG } from './firebase-config.js';
+import {
+  TG_CHUNK_SIZE, telegramRemoteFromState, encodeTelegramPayload, decodeTelegramPayload,
+  splitTelegramChunks, parseTelegramPointer, nextTelegramChunkSet, hasTelegramRemoteData
+} from './telegram.js';
 
 // ───────────────────────────── Константы и состояние ─────────────────────────────
 
@@ -19,7 +23,7 @@ const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
 const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.14.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -150,6 +154,7 @@ const els = {
   safariSignInLink: $('safariSignInLink'),
   safariHandoffNote: $('safariHandoffNote'),
   syncSignedOut: $('syncSignedOut'),
+  syncSignedOutIntro: $('syncSignedOutIntro'),
   syncSignedIn: $('syncSignedIn'),
   syncAvatar: $('syncAvatar'),
   syncAccountName: $('syncAccountName'),
@@ -166,6 +171,7 @@ const els = {
   syncLast: $('syncLast'),
   syncLogDetails: $('syncLogDetails'),
   syncLogList: $('syncLogList'),
+  telegramCloudNote: $('telegramCloudNote'),
   checkUpdateBtn: $('checkUpdateBtn'),
   appVersionLabel: $('appVersionLabel'),
   updateStatus: $('updateStatus'),
@@ -316,6 +322,14 @@ const freshIds = new Set(); // какие строки только что до�
 let suppressSyncSchedule = false;
 let textSize = loadTextSize();
 let shoppingHistory = loadShoppingHistory();
+let telegramActive = false;
+let telegramWebApp = null;
+let telegramCloudEnabled = false;
+let telegramCloudBusy = false;
+let telegramCloudQueued = false;
+let telegramCloudTimer = null;
+let telegramCloudRetryTimer = null;
+let telegramCloudHold = false;
 
 function saveState() {
   try {
@@ -326,7 +340,10 @@ function saveState() {
       showToast('Хранилище недоступно: изменения не сохранятся после перезагрузки');
     }
   }
-  if (!suppressSyncSchedule) scheduleCloudFlush();
+  if (!suppressSyncSchedule) {
+    scheduleCloudFlush();
+    scheduleTelegramCloudSync(600);
+  }
 }
 
 try {
@@ -618,7 +635,8 @@ function revealSearchResult(mode, id) {
 function isStandaloneApp() {
   const mq = typeof window !== 'undefined' && window.matchMedia;
   return Boolean(
-    (mq && (mq('(display-mode: standalone)').matches || mq('(display-mode: fullscreen)').matches))
+    telegramActive
+    || (mq && (mq('(display-mode: standalone)').matches || mq('(display-mode: fullscreen)').matches))
     || navigator.standalone === true
   );
 }
@@ -2768,6 +2786,11 @@ function renderSyncUi() {
   const safariMode = isIOSStandalone();
   els.syncSignedOut.hidden = signedIn;
   els.syncSignedIn.hidden = !signedIn;
+  if (els.syncSignedOutIntro) {
+    els.syncSignedOutIntro.textContent = telegramCloudEnabled
+      ? 'Внутри Telegram списки уже сохраняются в облаке Telegram. Чтобы они были общими с обычным приложением на iPad, телефоне и компьютере, войдите через Google.'
+      : 'Войдите, чтобы покупки, дела и заметки были одинаковыми на iPad, телефоне и компьютере. Без интернета приложение продолжит работать.';
+  }
   els.googleSignIn.hidden = safariMode;
   els.googleSignIn.disabled = authBusy || !firebaseReady;
   els.safariSignInLink.hidden = !safariMode;
@@ -2862,6 +2885,7 @@ function adoptLocalState(nextState) {
   } finally {
     suppressSyncSchedule = false;
   }
+  if (telegramCloudEnabled && !telegramCloudBusy) scheduleTelegramCloudSync(150);
   freshIds.clear();
   renderAll();
 }
@@ -3008,6 +3032,8 @@ async function applySyncChoice(kind) {
   if (!choice) return;
   const { remote, uid, generation } = choice;
   pendingSyncChoice = null;
+  telegramCloudHold = true;
+  cancelTelegramCloudTimer();
   showSyncError('');
   setSyncStatus('Синхронизируем списки…', 'busy');
   renderSyncUi();
@@ -3024,6 +3050,11 @@ async function applySyncChoice(kind) {
       const result = reconcile(state, remote, { now: Date.now() });
       adoptLocalState(result.state);
       await writePushes(uid, result.pushes);
+    }
+    // Явный выбор «Взять из облака» / «Загрузить с устройства» применяем и к облаку Telegram,
+    // иначе старая копия оттуда могла бы вернуть прежние записи при следующей сверке.
+    if (kind === 'cloud' || kind === 'local') {
+      await overwriteTelegramCloudWithState();
     }
     if (generation !== syncGeneration || !currentUser || currentUser.uid !== uid) return;
     attachSyncListeners(uid, generation);
@@ -3050,6 +3081,8 @@ async function applySyncChoice(kind) {
       if (authWizardOpen) setAuthWizardState('error', friendlySyncError(error));
     }
   } finally {
+    telegramCloudHold = false;
+    scheduleTelegramCloudSync(300);
     renderSyncUi();
   }
 }
@@ -3059,8 +3092,12 @@ async function resolveSyncChoice(kind) {
   authBusy = true;
   renderSyncUi();
   try {
+    telegramCloudHold = true;
+    cancelTelegramCloudTimer();
     await applySyncChoice(kind);
   } finally {
+    telegramCloudHold = false;
+    scheduleTelegramCloudSync(300);
     authBusy = false;
     renderSyncUi();
   }
@@ -3846,6 +3883,345 @@ window.addEventListener('appinstalled', () => {
 });
 for (const button of els.textSizeButtons) button.addEventListener('click', () => setTextSize(button.dataset.textSize));
 
+// ───────────────────────────── Telegram Mini App ─────────────────────────────
+// Приложение открывается и как обычный сайт/PWA, и как мини-приложение Telegram.
+// SDK грузится только внутри Telegram (telegram.org); там же включаются кнопка «Назад»,
+// отступы под кнопки Telegram и облако Telegram (CloudStorage) для списков.
+
+const TG_SDK_URL = 'https://telegram.org/js/telegram-web-app.js';
+const TG_CLOUD_POINTER_KEY = 'spiski-p';
+const TG_CLOUD_CHUNK_PREFIX = 'spiski';
+const TG_CLOUD_MAX_CHUNKS = 500;
+let telegramBackVisible = null;
+
+function detectTelegramClient() {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.Telegram && window.Telegram.WebApp && typeof window.Telegram.WebApp.ready === 'function') return true;
+    if (/tgWebApp/i.test(window.location.hash)) return true;
+    if (window.TelegramWebviewProxy) return true;
+    if (window.sessionStorage.getItem('__telegram__initParams')) return true;
+  } catch { /* sessionStorage бывает недоступен */ }
+  return false;
+}
+
+function telegramVersionAtLeast(version) {
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (!tg) return false;
+  if (typeof tg.isVersionAtLeast === 'function') {
+    try { return Boolean(tg.isVersionAtLeast(version)); } catch { return false; }
+  }
+  return true;
+}
+
+function initTelegramMiniApp() {
+  if (telegramActive || !detectTelegramClient()) return;
+  telegramActive = true;
+  document.documentElement.classList.add('is-telegram');
+  refreshInstallUi();
+  if (window.Telegram && window.Telegram.WebApp) {
+    setupTelegramWebApp();
+    return;
+  }
+  const script = document.createElement('script');
+  script.src = TG_SDK_URL;
+  script.async = true;
+  script.dataset.telegramSdk = '1';
+  script.addEventListener('load', () => setupTelegramWebApp(), { once: true });
+  script.addEventListener('error', () => {
+    console.warn('Telegram WebApp SDK не загрузился — приложение работает без кнопки «Назад» и облака Telegram.');
+  }, { once: true });
+  document.head.append(script);
+  // Если telegram.org отвечает медленно, не ждём его: приложение уже работает.
+  setTimeout(() => setupTelegramWebApp(), 5000);
+}
+
+function setupTelegramWebApp() {
+  if (telegramWebApp) return;
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (!tg || typeof tg.ready !== 'function') return;
+  telegramWebApp = tg;
+  try { tg.ready(); } catch { /* не обязательно */ }
+  try { tg.expand(); } catch { /* не обязательно */ }
+  try {
+    if (telegramVersionAtLeast('7.7') && typeof tg.disableVerticalSwipes === 'function') tg.disableVerticalSwipes();
+  } catch { /* есть не во всех клиентах */ }
+  try {
+    if (typeof tg.onEvent === 'function') {
+      for (const name of ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged', 'viewportChanged', 'themeChanged']) {
+        tg.onEvent(name, handleTelegramViewportEvent);
+      }
+    }
+  } catch { /* не обязательно */ }
+  applyTelegramChrome();
+  applyTelegramInsets();
+  setupTelegramBackButton();
+  if (els.openInstallGuide) els.openInstallGuide.hidden = true;
+  telegramCloudEnabled = Boolean(tg.CloudStorage
+    && typeof tg.CloudStorage.getItem === 'function'
+    && typeof tg.CloudStorage.getItems === 'function'
+    && typeof tg.CloudStorage.setItem === 'function'
+    && telegramVersionAtLeast('6.9'));
+  if (telegramCloudEnabled) {
+    updateTelegramCloudNote('ok');
+    scheduleTelegramCloudSync(0);
+    document.addEventListener('visibilitychange', () => {
+      if (!telegramCloudEnabled) return;
+      if (document.hidden) {
+        cancelTelegramCloudTimer();
+        syncTelegramCloud();
+      } else {
+        scheduleTelegramCloudSync(300);
+      }
+    });
+    window.addEventListener('online', () => {
+      if (telegramCloudEnabled) scheduleTelegramCloudSync(300);
+    });
+  }
+  // Полноэкранный режим (Telegram 8.0+). Если Telegram откажет — остаёмся в обычном окне.
+  try {
+    if (telegramVersionAtLeast('8.0') && typeof tg.requestFullscreen === 'function' && !tg.isFullscreen) tg.requestFullscreen();
+  } catch { /* необязательно */ }
+  refreshInstallUi();
+  renderSyncUi();
+}
+
+function handleTelegramViewportEvent() {
+  applyTelegramChrome();
+  applyTelegramInsets();
+  syncTelegramBackButton();
+}
+
+function applyTelegramChrome() {
+  const tg = telegramWebApp;
+  if (!tg) return;
+  try {
+    if (tg.colorScheme) document.documentElement.dataset.tgTheme = tg.colorScheme === 'dark' ? 'dark' : 'light';
+  } catch { /* не обязательно */ }
+  let dark = Boolean(tg.colorScheme === 'dark');
+  try { dark = dark || Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch { /* ... */ }
+  const color = dark ? '#0f161a' : '#f3eee5';
+  try { if (typeof tg.setHeaderColor === 'function') tg.setHeaderColor(color); } catch { /* не обязательно */ }
+  try { if (typeof tg.setBackgroundColor === 'function') tg.setBackgroundColor(color); } catch { /* не обязательно */ }
+  try { if (typeof tg.setBottomBarColor === 'function') tg.setBottomBarColor(color); } catch { /* не обязательно */ }
+  try { document.documentElement.classList.toggle('tg-fullscreen', Boolean(tg.isFullscreen)); } catch { /* ... */ }
+}
+
+function readCssEnvInsets() {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;'
+    + 'padding-top:env(safe-area-inset-top,0px);padding-right:env(safe-area-inset-right,0px);'
+    + 'padding-bottom:env(safe-area-inset-bottom,0px);padding-left:env(safe-area-inset-left,0px);';
+  document.body.append(probe);
+  const cs = getComputedStyle(probe);
+  const result = {
+    top: parseFloat(cs.paddingTop) || 0,
+    right: parseFloat(cs.paddingRight) || 0,
+    bottom: parseFloat(cs.paddingBottom) || 0,
+    left: parseFloat(cs.paddingLeft) || 0
+  };
+  probe.remove();
+  return result;
+}
+
+function applyTelegramInsets() {
+  const tg = telegramWebApp;
+  if (!tg) return;
+  const num = (value) => { const n = Number(value); return Number.isFinite(n) && n > 0 ? n : 0; };
+  const env = readCssEnvInsets();
+  const safe = tg.safeAreaInset || {};
+  const content = tg.contentSafeAreaInset || {};
+  const top = Math.max(env.top, num(safe.top)) + num(content.top);
+  const right = Math.max(env.right, num(safe.right)) + num(content.right);
+  const bottom = Math.max(env.bottom, num(safe.bottom)) + num(content.bottom);
+  const left = Math.max(env.left, num(safe.left)) + num(content.left);
+  const style = document.documentElement.style;
+  style.setProperty('--tg-safe-top', `${Math.round(top)}px`);
+  style.setProperty('--tg-safe-right', `${Math.round(right)}px`);
+  style.setProperty('--tg-safe-bottom', `${Math.round(bottom)}px`);
+  style.setProperty('--tg-safe-left', `${Math.round(left)}px`);
+}
+
+function openDialogsTop() {
+  const dialogs = [...document.querySelectorAll('dialog[open]')];
+  return dialogs.length ? dialogs[dialogs.length - 1] : null;
+}
+
+function syncTelegramBackButton() {
+  const bb = telegramWebApp && telegramWebApp.BackButton;
+  if (!bb) return;
+  const needed = Boolean(openDialogsTop());
+  if (telegramBackVisible === needed) return;
+  telegramBackVisible = needed;
+  try { if (needed) bb.show(); else bb.hide(); } catch { /* не обязательно */ }
+}
+
+function handleTelegramBack() {
+  const dialog = openDialogsTop();
+  if (!dialog) return;
+  if (dialog.id === 'settingsDialog') {
+    if (settingsView !== 'home') settingsGoBack();
+    else closeSettingsDialog();
+  } else if (dialog.id === 'editDialog') closeEditDialog();
+  else if (dialog.id === 'searchDialog') closeSearchDialog();
+  else if (dialog.id === 'noteReadDialog') closeNoteReadDialog();
+  else if (dialog.id === 'installDialog') closeInstallDialog();
+  else if (dialog.id === 'folderDialog') closeFolderRenameDialog();
+  else if (dialog.id === 'authWizard') {
+    if (typeof canCancelAuthWizard === 'function' && canCancelAuthWizard()) cancelAuthWizard();
+  } else {
+    try { dialog.close(); } catch { /* не получилось */ }
+  }
+  setTimeout(syncTelegramBackButton, 0);
+}
+
+function setupTelegramBackButton() {
+  const bb = telegramWebApp && telegramWebApp.BackButton;
+  if (!bb) return;
+  try {
+    if (typeof bb.onClick === 'function') bb.onClick(handleTelegramBack);
+    const observer = new MutationObserver(syncTelegramBackButton);
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+    syncTelegramBackButton();
+  } catch { /* кнопка недоступна — приложение работает как обычно */ }
+}
+
+function telegramCloudCall(method, ...args) {
+  return new Promise((resolve, reject) => {
+    try {
+      const storage = telegramWebApp && telegramWebApp.CloudStorage;
+      if (!storage || typeof storage[method] !== 'function') throw new Error('Облако Telegram недоступно');
+      storage[method](...args, (error, value) => {
+        if (error) reject(new Error(String(error)));
+        else resolve(value);
+      });
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+function updateTelegramCloudNote(status) {
+  const note = els.telegramCloudNote;
+  if (!note) return;
+  if (!telegramCloudEnabled) {
+    note.hidden = true;
+    return;
+  }
+  note.hidden = false;
+  if (status === 'error') {
+    note.classList.add('is-error');
+    note.textContent = 'Облако Telegram сейчас недоступно — изменения сохранены на устройстве и отправятся позже.';
+  } else {
+    note.classList.remove('is-error');
+    note.textContent = '☁ Покупки, дела и заметки сохраняются в вашем облаке Telegram.';
+  }
+}
+
+function cancelTelegramCloudTimer() {
+  if (telegramCloudTimer) {
+    clearTimeout(telegramCloudTimer);
+    telegramCloudTimer = null;
+  }
+}
+
+function scheduleTelegramCloudSync(delay = 600) {
+  if (!telegramCloudEnabled || !telegramWebApp || telegramCloudHold) return;
+  if (telegramCloudTimer) clearTimeout(telegramCloudTimer);
+  telegramCloudTimer = setTimeout(() => {
+    telegramCloudTimer = null;
+    syncTelegramCloud();
+  }, Math.max(0, delay));
+}
+
+async function telegramCloudRead() {
+  const pointer = await telegramCloudCall('getItem', TG_CLOUD_POINTER_KEY);
+  const parsed = parseTelegramPointer(pointer);
+  if (!parsed) return { pointer: '', text: '' };
+  const keys = Array.from({ length: parsed.count }, (_, i) => `${TG_CLOUD_CHUNK_PREFIX}-${parsed.set}-${i}`);
+  const values = (await telegramCloudCall('getItems', keys)) || {};
+  const text = keys.map((key) => (typeof values[key] === 'string' ? values[key] : '')).join('');
+  return { pointer: String(pointer), text };
+}
+
+async function telegramCloudWrite(text, pointer) {
+  const chunks = splitTelegramChunks(text, TG_CHUNK_SIZE);
+  if (chunks.length > TG_CLOUD_MAX_CHUNKS) throw new Error('Слишком много данных для облака Telegram');
+  const set = nextTelegramChunkSet(pointer);
+  for (let i = 0; i < chunks.length; i += 1) {
+    await telegramCloudCall('setItem', `${TG_CLOUD_CHUNK_PREFIX}-${set}-${i}`, chunks[i]);
+  }
+  await telegramCloudCall('setItem', TG_CLOUD_POINTER_KEY, `${set}:${chunks.length}`);
+  return { set, count: chunks.length };
+}
+
+async function syncTelegramCloud() {
+  if (!telegramCloudEnabled || !telegramWebApp) return;
+  if (telegramCloudBusy) {
+    telegramCloudQueued = true;
+    return;
+  }
+  telegramCloudBusy = true;
+  telegramCloudQueued = false;
+  try {
+    const { pointer, text } = await telegramCloudRead();
+    let remote = decodeTelegramPayload(text);
+    if (!remote) remote = { shopping: [], tasks: [], notes: [], prefs: null };
+    const result = reconcile(state, remote, { now: Date.now() });
+    const changed = JSON.stringify(result.state) !== JSON.stringify(state);
+    if (changed) {
+      adoptLocalState(result.state);
+      if (currentUser && syncListenersReady) scheduleCloudFlush(200);
+    }
+    const nextRemote = telegramRemoteFromState(result.state);
+    const nextText = encodeTelegramPayload(nextRemote);
+    if (hasTelegramRemoteData(nextRemote) && text !== nextText) {
+      await telegramCloudWrite(nextText, pointer);
+    }
+    updateTelegramCloudNote('ok');
+  } catch (error) {
+    console.warn('Облако Telegram не синхронизировано:', error && error.message ? error.message : error);
+    updateTelegramCloudNote('error');
+    if (telegramCloudRetryTimer) clearTimeout(telegramCloudRetryTimer);
+    telegramCloudRetryTimer = setTimeout(() => {
+      telegramCloudRetryTimer = null;
+      scheduleTelegramCloudSync(0);
+    }, 30000);
+  } finally {
+    telegramCloudBusy = false;
+    if (telegramCloudQueued) {
+      telegramCloudQueued = false;
+      scheduleTelegramCloudSync(50);
+    }
+  }
+}
+
+/** После явного выбора «Взять из облака» / «Загрузить с устройства» этим состоянием
+ *  заменяем и облако Telegram, чтобы старое содержимое не вернулось при следующей сверке. */
+async function overwriteTelegramCloudWithState() {
+  if (!telegramCloudEnabled || !telegramWebApp) return;
+  if (telegramCloudBusy) {
+    telegramCloudQueued = true;
+    return;
+  }
+  telegramCloudBusy = true;
+  try {
+    const pointer = await telegramCloudCall('getItem', TG_CLOUD_POINTER_KEY);
+    const nextRemote = telegramRemoteFromState(state);
+    await telegramCloudWrite(encodeTelegramPayload(nextRemote), typeof pointer === 'string' ? pointer : '');
+    updateTelegramCloudNote('ok');
+  } catch (error) {
+    console.warn('Облако Telegram не перезаписано:', error && error.message ? error.message : error);
+    updateTelegramCloudNote('error');
+  } finally {
+    telegramCloudBusy = false;
+    if (telegramCloudQueued) {
+      telegramCloudQueued = false;
+      scheduleTelegramCloudSync(50);
+    }
+  }
+}
+
 // ───────────────────────────── Старт и service worker ─────────────────────────────
 
 els.entry.value = drafts[state.activeTab] || '';
@@ -3860,6 +4236,7 @@ autoGrow();
 updateComposerPreview();
 updateListeningUi();
 refreshInstallUi();
+initTelegramMiniApp();
 initFirebase();
 if (!storageAvailable) {
   setStatus('Локальное хранилище недоступно: списки будут работать до перезагрузки страницы.', 'error');

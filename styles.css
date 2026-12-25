@@ -879,6 +879,114 @@ a.btn { text-decoration: none; }
   .tab svg { width: 17px; height: 17px; }
 }
 
+/* Telegram Mini App: отступы под кнопки Telegram и безопасные зоны экрана.
+   Значения --tg-safe-* считает app.js из safeAreaInset/contentSafeAreaInset (и env()). */
+html.is-telegram .app {
+  padding-top: max(26px, var(--tg-safe-top, 0px));
+  padding-right: max(22px, var(--tg-safe-right, 0px));
+  padding-bottom: max(16px, var(--tg-safe-bottom, 0px));
+  padding-left: max(22px, var(--tg-safe-left, 0px));
+}
+html.is-telegram .sheet,
+html.is-telegram .wizard {
+  max-height: calc(100dvh - 28px - var(--tg-safe-top, 0px) - var(--tg-safe-bottom, 0px));
+}
+html.is-telegram .telegram-cloud-note { margin: 0 0 10px; }
+.sheet-note.is-error { color: var(--danger); }
+
+@media (max-width: 480px) {
+  html.is-telegram .app {
+    padding-top: max(18px, var(--tg-safe-top, 0px));
+    padding-left: max(13px, var(--tg-safe-left, 0px));
+    padding-right: max(13px, var(--tg-safe-right, 0px));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+/* Тёмная тема, когда Telegram сообщает colorScheme=dark (свой colorScheme у Telegram может не совпадать с системным). */
+
+  html[data-tg-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0f161a;
+    --ink: #edf3ee;
+    --ink-soft: #bcc8c1;
+    --muted: #8d9b94;
+    --done-ink: #87968f;
+    --done-line: #b3c2ba;
+    --line: rgba(235, 245, 240, 0.12);
+    --surface: rgba(23, 32, 37, 0.88);
+    --surface-solid: #1a2429;
+    --accent: #3b9f7e;
+    --accent-strong: #2a7d62;
+    --accent-ink: #9fe0c7;
+    --accent-soft: #1d3a31;
+    --accent-ring: rgba(59, 159, 126, 0.38);
+    --danger: #e98572;
+    --shadow-surface: 0 26px 60px -32px rgba(0, 0, 0, 0.75), 0 2px 5px rgba(0, 0, 0, 0.25);
+    --shadow-row: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 8px 20px -16px rgba(0, 0, 0, 0.7);
+  }
+  html[data-tg-theme="dark"] body[data-mode="tasks"] {
+    --accent: #6c8ae8;
+    --accent-strong: #4866c4;
+    --accent-ink: #b9c7ff;
+    --accent-soft: #202c4e;
+    --accent-ring: rgba(108, 138, 232, 0.38);
+  }
+  html[data-tg-theme="dark"] body[data-mode="notes"] {
+    --accent: #d99a56;
+    --accent-strong: #b2763a;
+    --accent-ink: #f3c690;
+    --accent-soft: #3a2c1e;
+    --accent-ring: rgba(217, 154, 86, 0.38);
+  }
+  html[data-tg-theme="dark"] .backdrop { background: linear-gradient(155deg, #0b1114 0%, #10181c 50%, #121b1e 100%); }
+  html[data-tg-theme="dark"] .blob { opacity: 0.17; }
+  html[data-tg-theme="dark"] .topbar-btn { background: rgba(255, 255, 255, 0.06); }
+  html[data-tg-theme="dark"] .topbar-btn:hover { background: rgba(255, 255, 255, 0.11); }
+  html[data-tg-theme="dark"] .tabs { background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.08); box-shadow: 0 10px 28px -22px rgba(0, 0, 0, 0.8); }
+  html[data-tg-theme="dark"] .tab:hover { background: rgba(255, 255, 255, 0.08); }
+  html[data-tg-theme="dark"] .surface { border-color: rgba(255, 255, 255, 0.08); }
+  html[data-tg-theme="dark"] .item { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .item:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.15); }
+  html[data-tg-theme="dark"] .item.is-done { background: rgba(255, 255, 255, 0.025); }
+  html[data-tg-theme="dark"] .search-field, html[data-tg-theme="dark"] .search-result { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .search-result:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.15); }
+  html[data-tg-theme="dark"] .search-result-title mark, html[data-tg-theme="dark"] .search-result-text mark { background: #735f20; color: #fff8e6; }
+  html[data-tg-theme="dark"] .search-clear:hover { background: rgba(255, 255, 255, 0.08); color: var(--ink); }
+  html[data-tg-theme="dark"] .folder-chip { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .folder-chip:not(.is-active):hover { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+  html[data-tg-theme="dark"] .frequent-chip { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .frequent-chip:hover { background: rgba(255, 255, 255, 0.09); }
+  html[data-tg-theme="dark"] .text-size-control button:not(.is-active) { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .text-size-control button:not(.is-active):hover { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+  html[data-tg-theme="dark"] .note-card {
+    background: linear-gradient(135deg, rgba(47, 35, 22, 0.94), rgba(35, 28, 21, 0.82));
+    border-color: rgba(217, 154, 86, 0.22);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 12px 24px -22px rgba(0, 0, 0, 0.75);
+  }
+  html[data-tg-theme="dark"] .icon-btn:hover { background: rgba(233, 133, 114, 0.14); }
+  html[data-tg-theme="dark"] .composer-area { background: linear-gradient(to bottom, rgba(15, 22, 26, 0) 0%, rgba(15, 22, 26, 0.92) 22%, #0f161a 100%); }
+  html[data-tg-theme="dark"] .preview, html[data-tg-theme="dark"] .status { background: rgba(26, 36, 41, 0.95); border-color: rgba(255, 255, 255, 0.08); box-shadow: 0 18px 34px -24px rgba(0, 0, 0, 0.75); }
+  html[data-tg-theme="dark"] .status.is-error { color: #ffb4a5; background: rgba(179, 73, 58, 0.2); border-color: rgba(233, 133, 114, 0.24); }
+  html[data-tg-theme="dark"] .composer {
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow: 0 18px 38px -22px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  }
+  html[data-tg-theme="dark"] .composer:focus-within, html[data-tg-theme="dark"] .composer.is-listening { box-shadow: 0 0 0 4px var(--accent-soft), 0 18px 38px -22px rgba(0, 0, 0, 0.75); }
+  html[data-tg-theme="dark"] .entry::placeholder, html[data-tg-theme="dark"] .voice-hint { color: var(--muted); }
+  html[data-tg-theme="dark"] .sheet, html[data-tg-theme="dark"] .wizard { background: var(--surface-solid); border-color: rgba(255, 255, 255, 0.09); }
+  html[data-tg-theme="dark"] .sheet-close, html[data-tg-theme="dark"] .sheet-back { background: rgba(255, 255, 255, 0.08); }
+  html[data-tg-theme="dark"] .sheet-close:hover, html[data-tg-theme="dark"] .sheet-back:hover { background: rgba(255, 255, 255, 0.14); }
+  html[data-tg-theme="dark"] .calendar-pick select { background: rgba(255, 255, 255, 0.09); color: var(--accent-ink); }
+  html[data-tg-theme="dark"] .settings-placeholder, html[data-tg-theme="dark"] .sync-account, html[data-tg-theme="dark"] .wizard-steps, html[data-tg-theme="dark"] .backup-stats.is-empty, html[data-tg-theme="dark"] .sync-log-list { background: rgba(255, 255, 255, 0.06); }
+  html[data-tg-theme="dark"] .settings-row { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .settings-row:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.14); }
+  html[data-tg-theme="dark"] .backup-choice { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .backup-choice.is-danger { background: rgba(179, 73, 58, 0.17); border-color: rgba(233, 133, 114, 0.25); }
+  html[data-tg-theme="dark"] .backup-choice.is-danger .btn { background: var(--surface-solid); border-color: rgba(233, 133, 114, 0.28); }
+  html[data-tg-theme="dark"] .backup-error, html[data-tg-theme="dark"] .settings-hint.is-error, html[data-tg-theme="dark"] .sync-status.is-error { color: #ffb4a5; }
+  html[data-tg-theme="dark"] .backup-error { background: rgba(179, 73, 58, 0.2); border-color: rgba(233, 133, 114, 0.22); }
+  html[data-tg-theme="dark"] .btn-ghost:hover { background: rgba(255, 255, 255, 0.07); }

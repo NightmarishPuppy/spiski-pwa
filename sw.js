@@ -1,5 +1,5 @@
 // Service worker: network-first для свежести при разработке, cache fallback для офлайна.
-const CACHE = 'spiski-shell-v0.13.0';
+const CACHE = 'spiski-shell-v0.14.0';
 const ASSETS = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
   './src/calendar.js',
   './src/backup.js',
   './src/sync.js',
+  './src/telegram.js',
   './src/firebase-config.js',
   './src/vendor/firebase-app-compat.js',
   './src/vendor/firebase-auth-compat.js',
