@@ -33,7 +33,7 @@ const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
 const SHARED_STORAGE_PREFIX = 'spiski-pwa.shared.v1.';
 const PENDING_SHARED_INVITE_KEY = 'spiski-pwa.shared-invite.v1';
-const APP_VERSION = '0.16.1';
+const APP_VERSION = '0.16.2';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -4768,6 +4768,33 @@ function setUpdateStatus(message, kind = '') {
   els.updateStatus.className = 'settings-hint' + (kind ? ` is-${kind}` : '');
 }
 
+/** Ждём, пока новый service worker возьмёт страницу под управление (или таймаут). */
+function waitForServiceWorkerControllerChange(timeout = 3000) {
+  let settled = false;
+  let resolvePromise;
+  let timer = null;
+  const promise = new Promise((resolve) => { resolvePromise = resolve; });
+  const supported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+  const onChange = () => finish(true);
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    if (supported) navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+  };
+  function finish(changed) {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    resolvePromise(changed);
+  }
+  if (supported) {
+    navigator.serviceWorker.addEventListener('controllerchange', onChange);
+    timer = setTimeout(() => finish(false), timeout);
+  } else {
+    finish(false);
+  }
+  return { promise, cancel: () => finish(false) };
+}
+
 async function checkForAppUpdate() {
   if (updateCheckBusy) return;
   updateCheckBusy = true;
@@ -4792,12 +4819,52 @@ async function checkForAppUpdate() {
       return;
     }
     setUpdateStatus(`Найдена версия ${latest}. Обновляем приложение…`, 'busy');
+    // 1. Устанавливаем новый service worker и ждём, пока он возьмёт страницу под управление.
+    let waiter = null;
     try {
       const reg = swRegistration || (navigator.serviceWorker ? await navigator.serviceWorker.getRegistration() : null);
-      if (reg) await reg.update();
+      if (reg) {
+        waiter = waitForServiceWorkerControllerChange(3000);
+        await reg.update();
+        await waiter.promise;
+      }
     } catch { /* всё равно перезагрузим — свежие файлы придут по сети */ }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    window.location.reload();
+    if (waiter) waiter.cancel();
+
+    // 2. Убеждаемся, что сервер уже раздаёт новые app.js и index.html, а не только sw.js.
+    // Это важно для GitHub Pages/Telegram WebView, где кэш может обновляться частями.
+    let freshApp = false;
+    try {
+      const response = await fetch(`./src/app.js?update=${Date.now()}`, { cache: 'no-store' });
+      if (response.ok) freshApp = (await response.text()).includes(`APP_VERSION = '${latest}'`);
+    } catch { /* покажем сообщение ниже */ }
+    let freshIndex = false;
+    if (freshApp) {
+      try {
+        const response = await fetch(`./index.html?update=${Date.now()}`, { cache: 'no-store' });
+        if (response.ok) {
+          const escaped = latest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          freshIndex = new RegExp(`<meta\\s+name=["']app-version["']\\s+content=["']${escaped}["']`).test(await response.text());
+        }
+      } catch { /* покажем сообщение ниже */ }
+    }
+    if (!freshApp || !freshIndex) {
+      setUpdateStatus('Новая версия уже объявлена, но её файлы ещё не доехали до сервера. Подождите минуту и нажмите «Проверить обновления» ещё раз.', 'busy');
+      return;
+    }
+
+    // 3. Обновляем HTTP-кэш основных файлов (на случай Telegram WebView, где service worker
+    // может не контролировать страницу) и переходим по адресу с меткой, обходящей кэш документа.
+    try {
+      await Promise.allSettled([
+        './styles.css', './src/app.js', './src/parse.js', './src/calendar.js', './src/backup.js',
+        './src/sync.js', './src/telegram.js', './src/shared.js', './src/firebase-config.js'
+      ].map((asset) => fetch(asset, { cache: 'reload' })));
+    } catch { /* переход ниже всё равно попробует свежий адрес */ }
+    const nextUrl = new URL(location.href);
+    nextUrl.searchParams.set('v', `${latest}-${Date.now()}`);
+    setUpdateStatus(`Версия ${latest} готова. Перезапускаем приложение…`, 'busy');
+    window.location.replace(nextUrl.href);
   } finally {
     updateCheckBusy = false;
     els.checkUpdateBtn.disabled = false;

@@ -1,5 +1,5 @@
 // Service worker: network-first для свежести при разработке, cache fallback для офлайна.
-const CACHE = 'spiski-shell-v0.16.1';
+const CACHE = 'spiski-shell-v0.16.2';
 const ASSETS = [
   './',
   './index.html',
@@ -26,7 +26,9 @@ const ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(ASSETS))
+      // cache: 'reload' — чтобы новый service worker не сохранил в новый кэш
+      // старые файлы из HTTP-кэша браузера (актуально для Telegram/WebView).
+      .then((cache) => cache.addAll(ASSETS.map((asset) => new Request(asset, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -48,7 +50,14 @@ self.addEventListener('fetch', (event) => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const response = await fetch(request);
+      let response;
+      try {
+        // Обходим HTTP-кэш браузера/Telegram WebView, иначе после обновления
+        // можно снова получить старые index.html или app.js с max-age.
+        response = await fetch(request, { cache: 'no-store' });
+      } catch {
+        response = await fetch(request);
+      }
       if (response && response.ok && response.type === 'basic') {
         cache.put(request, response.clone());
       }
