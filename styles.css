@@ -926,6 +926,79 @@ a.btn { text-decoration: none; }
   .btn-ghost:hover { background: rgba(255, 255, 255, 0.07); }
 }
 
+/* Широкий десктоп: используем пространство по бокам — боковое меню и две колонки заметок.
+   Планшеты (до 1099 px) и телефоны остаются в прежней компактной раскладке. */
+@media (min-width: 1100px) {
+  .app {
+    width: min(100%, 1240px);
+    padding: max(28px, env(safe-area-inset-top)) 32px max(20px, env(safe-area-inset-bottom));
+    display: grid;
+    grid-template-columns: 228px minmax(0, 1fr);
+    grid-template-areas:
+      "topbar topbar"
+      "tabs banner"
+      "tabs surface"
+      "tabs composer";
+    grid-template-rows: auto auto 1fr auto;
+    column-gap: 24px;
+    row-gap: 16px;
+    align-items: stretch;
+  }
+  .app:has(.install-banner[hidden]) {
+    grid-template-areas:
+      "topbar topbar"
+      "tabs surface"
+      "tabs composer";
+    grid-template-rows: auto 1fr auto;
+  }
+  .topbar { grid-area: topbar; }
+  .tabs {
+    grid-area: tabs;
+    align-self: start;
+    position: sticky;
+    top: max(20px, env(safe-area-inset-top));
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    margin-top: 0;
+    padding: 8px;
+    border-radius: 22px;
+  }
+  .tab {
+    justify-content: flex-start;
+    gap: 10px;
+    min-height: 52px;
+    padding: 10px 14px;
+    border-radius: 15px;
+    font-size: calc(15px * var(--font-scale));
+  }
+  .tab-count { margin-left: auto; }
+  .install-banner { grid-area: banner; align-self: start; margin-top: 0; }
+  .surface {
+    grid-area: surface;
+    width: 100%;
+    margin-top: 0;
+    padding: 28px 28px 22px;
+    border-radius: 30px;
+  }
+  .panel-heading h2 { font-size: calc(30px * var(--font-scale)); }
+  .composer-area {
+    grid-area: composer;
+    margin-top: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  body[data-mode="notes"] .items {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    align-items: start;
+    margin-top: 18px;
+  }
+  body[data-mode="notes"] .items:empty { display: none; }
+}
+
 @media (max-width: 480px) {
   .app { padding-left: 13px; padding-right: 13px; padding-top: max(18px, env(safe-area-inset-top)); }
   .brand { gap: 10px; }
