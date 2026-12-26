@@ -306,6 +306,22 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 }
 .folder-rename-btn:hover { background: var(--accent-soft); }
 
+/* Общие списки покупок */
+.shopping-lists { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+.shopping-list-chip, .shopping-list-manage {
+  display: inline-flex; align-items: center; max-width: 100%; padding: 6px 10px;
+  border-radius: 999px; font-size: calc(12px * var(--font-scale)); font-weight: 650; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.shopping-list-chip { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.62); color: var(--ink-soft); }
+.shopping-list-chip.is-shared:not(.is-active) { border-style: dashed; }
+.shopping-list-chip:hover { background: #fff; border-color: var(--accent-ring); color: var(--ink); }
+.shopping-list-chip.is-active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.shopping-list-chip.is-shared.is-active { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28); }
+.shopping-list-manage { border: 1px dashed var(--accent-ring); background: transparent; color: var(--accent-ink); }
+.shopping-list-manage:hover { background: var(--accent-soft); }
+
 /* Ввод */
 .frequent-shopping { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; min-width: 0; }
 .frequent-label { flex: none; font-size: calc(11.5px * var(--font-scale)); font-weight: 700; color: var(--muted); white-space: nowrap; }
@@ -653,6 +669,62 @@ a.btn { text-decoration: none; }
   color: #8f392c; font-size: calc(13px * var(--font-scale)); line-height: 1.45;
 }
 
+/* Общие списки покупок: окно управления и приглашения */
+.shared-sheet { width: min(calc(100vw - 28px), 600px); }
+.shared-back-link { min-height: 36px; margin: 5px 0 2px -7px; padding: 6px 10px; color: var(--ink-soft); }
+.shared-dialog-info { margin-top: 6px; }
+.shared-section-heading { margin-top: 22px; }
+.shared-section-intro { margin-top: 8px; }
+.shared-sync-warning { margin-top: 12px; color: #8f392c; }
+.shared-gate-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.shared-create-form { margin-top: 18px; }
+.shared-create-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.shared-name-input { flex: 1 1 200px; min-width: 0; }
+.shared-create-btn { flex: none; min-height: 48px; }
+.shared-list-rows { display: flex; flex-direction: column; gap: 8px; }
+.shared-list-row {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 9px 12px;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 16px; background: rgba(255, 255, 255, 0.62);
+}
+.shared-list-copy { flex: 1 1 170px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.shared-list-copy strong { font-size: calc(14.5px * var(--font-scale)); font-weight: 720; overflow-wrap: anywhere; }
+.shared-list-copy span { font-size: calc(11.5px * var(--font-scale)); line-height: 1.4; color: var(--muted); }
+.shared-list-actions { flex: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.shared-row-btn { min-height: 38px; padding: 8px 12px; border-radius: 12px; font-size: calc(13px * var(--font-scale)); }
+.shared-rename-form { margin-top: 4px; }
+.shared-invite-input {
+  width: 100%; margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: calc(12.5px * var(--font-scale)); color: var(--ink-soft);
+}
+.shared-invite-actions { margin-top: 10px; }
+.shared-new-invite { margin-top: 4px; padding-left: 8px; color: var(--ink-soft); }
+.shared-members { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
+.shared-member {
+  display: flex; align-items: center; gap: 10px; padding: 9px 11px;
+  border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 255, 255, 0.55);
+}
+.shared-member-avatar {
+  flex: none; width: 34px; height: 34px; display: grid; place-items: center;
+  border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink);
+  font-size: calc(14px * var(--font-scale)); font-weight: 750;
+}
+.shared-member-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.shared-member-copy strong { font-size: calc(13px * var(--font-scale)); font-weight: 700; overflow-wrap: anywhere; }
+.shared-member-copy span { font-size: calc(11.5px * var(--font-scale)); line-height: 1.35; color: var(--muted); }
+.shared-remove-member {
+  flex: none; min-height: 34px; padding: 6px 9px; border-radius: 10px;
+  color: var(--danger); font-size: calc(12px * var(--font-scale));
+}
+.shared-confirm {
+  margin-top: 14px; padding: 12px 13px; border: 1px solid rgba(179, 73, 58, 0.22);
+  border-radius: 15px; background: rgba(255, 241, 236, 0.7);
+}
+.shared-confirm-text { margin: 0; color: var(--ink); font-size: calc(13px * var(--font-scale)); line-height: 1.5; }
+.shared-confirm .backup-actions { margin-top: 10px; }
+.shared-danger-actions { margin-top: 18px; }
+.shared-danger-link { padding-left: 8px; color: var(--danger); }
+.shared-danger-link:hover { background: rgba(179, 73, 58, 0.08); }
+
 /* Редактирование пункта */
 .edit-sheet { width: min(calc(100vw - 28px), 480px); }
 .edit-form { margin-top: 16px; }
@@ -813,6 +885,13 @@ a.btn { text-decoration: none; }
   .search-clear:hover { background: rgba(255, 255, 255, 0.08); color: var(--ink); }
   .folder-chip { background: rgba(255, 255, 255, 0.055); }
   .folder-chip:not(.is-active):hover { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+  .shopping-list-chip { background: rgba(255, 255, 255, 0.055); }
+  .shopping-list-chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+  .shopping-list-chip.is-active { background: var(--accent); color: #fff; }
+  .shared-list-row, .shared-member { background: rgba(255, 255, 255, 0.055); }
+  .shared-confirm { background: rgba(179, 73, 58, 0.17); border-color: rgba(233, 133, 114, 0.25); }
+  .shared-sync-warning, .shared-danger-link { color: #ffb4a5; }
+  .shared-danger-link:hover { background: rgba(179, 73, 58, 0.15); }
   .frequent-chip { background: rgba(255, 255, 255, 0.055); }
   .frequent-chip:hover { background: rgba(255, 255, 255, 0.09); }
   .text-size-control button:not(.is-active) { background: rgba(255, 255, 255, 0.055); }
@@ -976,6 +1055,15 @@ html.is-telegram .telegram-cloud-note { margin: 0 0 10px; }
   html[data-tg-theme="dark"] .search-clear:hover { background: rgba(255, 255, 255, 0.08); color: var(--ink); }
   html[data-tg-theme="dark"] .folder-chip { background: rgba(255, 255, 255, 0.055); }
   html[data-tg-theme="dark"] .folder-chip:not(.is-active):hover { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+  html[data-tg-theme="dark"] .shopping-list-chip { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .shopping-list-chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+  html[data-tg-theme="dark"] .shopping-list-chip.is-active { background: var(--accent); color: #fff; }
+  html[data-tg-theme="dark"] .shared-list-row,
+  html[data-tg-theme="dark"] .shared-member { background: rgba(255, 255, 255, 0.055); }
+  html[data-tg-theme="dark"] .shared-confirm { background: rgba(179, 73, 58, 0.17); border-color: rgba(233, 133, 114, 0.25); }
+  html[data-tg-theme="dark"] .shared-sync-warning,
+  html[data-tg-theme="dark"] .shared-danger-link { color: #ffb4a5; }
+  html[data-tg-theme="dark"] .shared-danger-link:hover { background: rgba(179, 73, 58, 0.15); }
   html[data-tg-theme="dark"] .frequent-chip { background: rgba(255, 255, 255, 0.055); }
   html[data-tg-theme="dark"] .frequent-chip:hover { background: rgba(255, 255, 255, 0.09); }
   html[data-tg-theme="dark"] .text-size-control button:not(.is-active) { background: rgba(255, 255, 255, 0.055); }

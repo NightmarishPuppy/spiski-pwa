@@ -107,6 +107,7 @@
           </div>
         </header>
 
+        <div class="shopping-lists" id="shoppingListsBar" role="group" aria-label="Списки покупок" hidden></div>
         <div class="note-folders" id="noteFolders" role="group" aria-label="Папки заметок" hidden></div>
 
         <div class="empty" id="empty" hidden>
@@ -215,7 +216,7 @@
               </a>
             </div>
             <p class="sheet-note" id="safariHandoffNote" hidden>На iPad приложение не видит вход в Google из браузера — это ограничение Apple. Нажмите кнопку: откроется страница входа. Если она открылась внутри приложения и Google просит пароль — нажмите вверху справа значок «Открыть в браузере» (кружок с компасом), затем «Продолжить с Google». Откроется браузер по умолчанию — Safari, Chrome или другой. Вернитесь в «Списки» — вход завершится сам.</p>
-            <p class="sheet-note">Списки будут храниться в облаке Firebase (Google) под вашим аккаунтом. Доступ к ним есть только у вас.</p>
+            <p class="sheet-note">Списки будут храниться в облаке Firebase (Google) под вашим аккаунтом. Личные списки видны только вам, а общий список — только тем, кого вы пригласили.</p>
           </div>
           <div id="syncSignedIn" hidden>
             <div class="sync-account">
@@ -434,6 +435,24 @@
           <button class="btn btn-ghost btn-wide" id="editCancel" type="button">Отмена</button>
         </div>
       </form>
+    </div>
+  </dialog>
+
+  <dialog class="sheet shared-sheet" id="sharedDialog" aria-labelledby="sharedDialogTitle">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div class="sheet-title-group">
+          <div>
+            <p class="sheet-eyebrow" id="sharedDialogEyebrow">Покупки · вместе</p>
+            <h2 id="sharedDialogTitle">Общие списки</h2>
+          </div>
+        </div>
+        <button class="sheet-close" id="sharedDialogClose" type="button" aria-label="Закрыть общие списки" title="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div id="sharedDialogBody"></div>
+      <p class="backup-error" id="sharedDialogError" role="alert" hidden></p>
     </div>
   </dialog>
 

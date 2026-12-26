@@ -14,6 +14,14 @@ import {
   TG_CHUNK_SIZE, telegramRemoteFromState, encodeTelegramPayload, decodeTelegramPayload,
   splitTelegramChunks, parseTelegramPointer, nextTelegramChunkSet, hasTelegramRemoteData
 } from './telegram.js';
+import {
+  SHARED_NAME_MAX, SHARED_INVITE_TTL_MS,
+  SHARED_LIST_ID_RE, SHARED_INVITE_TOKEN_RE,
+  emptySharedStore, normalizeSharedStore, cleanSharedName, cleanSharedMemberName,
+  parseSharedInviteFromLocation, buildSharedInviteUrl, sharedListMetaFromDoc,
+  sharedPointerFromDoc, sharedMemberFromDoc, sharedInviteFromDoc,
+  sharedListSyncState, reconcileSharedList, sharedMemberLabel, isSharedInviteActive
+} from './shared.js';
 
 // ───────────────────────────── Константы и состояние ─────────────────────────────
 
@@ -23,7 +31,9 @@ const SYNC_LOG_KEY = 'spiski-pwa.sync-log.v1';
 const INSTALL_HINT_KEY = 'spiski-pwa.install-hint-dismissed.v1';
 const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
-const APP_VERSION = '0.15.0';
+const SHARED_STORAGE_PREFIX = 'spiski-pwa.shared.v1.';
+const PENDING_SHARED_INVITE_KEY = 'spiski-pwa.shared-invite.v1';
+const APP_VERSION = '0.16.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -79,6 +89,7 @@ const els = {
   body: document.body,
   tabs: [...document.querySelectorAll('.tab')],
   listPanel: $('listPanel'),
+  shoppingListsBar: $('shoppingListsBar'),
   modeTitle: $('modeTitle'),
   modeSubtitle: $('modeSubtitle'),
   calendarControl: $('calendarControl'),
@@ -233,7 +244,13 @@ const els = {
   authWizardCancel: $('authWizardCancel'),
   wizardChoiceMerge: $('wizardChoiceMerge'),
   wizardChoiceCloud: $('wizardChoiceCloud'),
-  wizardChoiceLocal: $('wizardChoiceLocal')
+  wizardChoiceLocal: $('wizardChoiceLocal'),
+  sharedDialog: $('sharedDialog'),
+  sharedDialogClose: $('sharedDialogClose'),
+  sharedDialogTitle: $('sharedDialogTitle'),
+  sharedDialogEyebrow: $('sharedDialogEyebrow'),
+  sharedDialogBody: $('sharedDialogBody'),
+  sharedDialogError: $('sharedDialogError')
 };
 
 const ICONS = {
@@ -832,7 +849,7 @@ function seedShoppingHistoryFromDone() {
 }
 
 function frequentShoppingSuggestions(limit = 8) {
-  const active = new Set(state.shopping.filter((item) => !item.done).map((item) => lower(item.text)));
+  const active = new Set(currentShoppingItems().filter((item) => !item.done).map((item) => lower(item.text)));
   return [...shoppingHistory]
     .filter((entry) => !active.has(lower(entry.text)))
     .sort((a, b) => b.count - a.count || b.lastUsed - a.lastUsed)
@@ -860,8 +877,7 @@ function renderFrequentShopping() {
     button.addEventListener('click', () => {
       const result = addShoppingItems([suggestion.text]);
       if (result.added) {
-        saveState();
-        renderAll();
+        commit();
         setStatus(`Добавлено из частых: ${suggestion.text}.`, 'good');
       } else {
         setStatus('Это уже есть в списке покупок.', '');
@@ -948,6 +964,48 @@ function lower(s) {
   return s.toLocaleLowerCase('ru-RU');
 }
 
+// Вкладка «Покупки» показывает либо личный список, либо выбранный общий.
+// Эти короткие помощники позволяют остальным функциям не думать, где лежат пункты.
+function activeSharedShoppingList() {
+  if (!currentUser) return null;
+  const id = sharedStore && sharedStore.activeListId;
+  if (!id) return null;
+  const list = sharedStore.lists && sharedStore.lists[id];
+  return list && list.meta ? list : null;
+}
+
+function currentShoppingItems() {
+  const list = activeSharedShoppingList();
+  return list ? list.items : state.shopping;
+}
+
+function currentModeItems(mode) {
+  if (mode === 'shopping') return currentShoppingItems();
+  return state[mode];
+}
+
+function markModeItemChanged(mode, id) {
+  if (mode === 'shopping') {
+    const list = activeSharedShoppingList();
+    if (list) {
+      markSharedShoppingItemChanged(list.meta.id, id);
+      return;
+    }
+  }
+  markItemChanged(state, mode, id);
+}
+
+function markModeItemDeleted(mode, id) {
+  if (mode === 'shopping') {
+    const list = activeSharedShoppingList();
+    if (list) {
+      markSharedShoppingItemDeleted(list.meta.id, id);
+      return;
+    }
+  }
+  markItemDeleted(state, mode, id);
+}
+
 // ───────────────────────────── Отрисовка ─────────────────────────────
 
 function setMode(mode, { save = true } = {}) {
@@ -974,7 +1032,7 @@ function renderTabs() {
   }
   els.listPanel.setAttribute('aria-labelledby', `tab-${mode}`);
   const counts = {
-    shopping: state.shopping.filter((x) => !x.done).length,
+    shopping: currentShoppingItems().filter((x) => !x.done).length,
     tasks: state.tasks.filter((x) => !x.done).length,
     notes: state.notes.length
   };
@@ -989,7 +1047,7 @@ function renderHeader() {
   const mode = state.activeTab;
   const cfg = CONFIG[mode];
   const forms = MODE_FORMS[mode];
-  const arr = mode === 'notes' ? filteredNotes() : state[mode];
+  const arr = mode === 'notes' ? filteredNotes() : currentModeItems(mode);
   const done = arr.filter((x) => x.done).length;
   els.body.dataset.mode = mode;
   els.modeTitle.textContent = cfg.title;
@@ -998,10 +1056,13 @@ function renderHeader() {
   els.entry.setAttribute('aria-label', cfg.entryLabel);
   if (!listening) els.voiceHint.textContent = cfg.hint;
   if (arr.length === 0) {
-    els.modeSubtitle.textContent = mode === 'notes' && getNoteFolderFilter() !== 'all' ? 'В папке пока пусто' : 'Пока пусто';
+    els.modeSubtitle.textContent = mode === 'notes' && getNoteFolderFilter() !== 'all'
+      ? 'В папке пока пусто'
+      : (mode === 'shopping' && activeSharedShoppingList() ? 'Общий список пока пуст' : 'Пока пусто');
   } else {
     let text = `${arr.length} ${pluralRu(arr.length, forms.noun)}`;
     if (done > 0) text += ` · ${done} ${forms.done}`;
+    if (mode === 'shopping' && activeSharedShoppingList()) text += ' · общий список';
     els.modeSubtitle.textContent = text;
   }
   els.calendarControl.hidden = mode !== 'tasks';
@@ -1094,18 +1155,18 @@ function compareItemOrder(a, b) {
 }
 
 function sortedModeItems(mode) {
-  return [...state[mode]].sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || compareItemOrder(a, b));
+  return [...currentModeItems(mode)].sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || compareItemOrder(a, b));
 }
 
 function nextItemOrder(mode) {
   let max = 0;
-  for (const item of state[mode]) max = Math.max(max, itemOrderValue(item));
+  for (const item of currentModeItems(mode)) max = Math.max(max, itemOrderValue(item));
   return max + 1;
 }
 
 function moveItem(mode, id, direction) {
   if (mode === 'notes') return;
-  const item = state[mode].find((x) => x.id === id);
+  const item = currentModeItems(mode).find((x) => x.id === id);
   if (!item) return;
   const group = sortedModeItems(mode).filter((x) => Boolean(x.done) === Boolean(item.done));
   const index = group.findIndex((x) => x.id === id);
@@ -1117,7 +1178,7 @@ function moveItem(mode, id, direction) {
     const nextOrder = i + 1;
     if (Number(group[i].order) !== nextOrder || group[i].order === undefined) {
       group[i].order = nextOrder;
-      markItemChanged(state, mode, group[i].id);
+      markModeItemChanged(mode, group[i].id);
       changed = true;
     }
   }
@@ -1282,7 +1343,7 @@ function renderNoteFolders() {
 
 function renderItems() {
   const mode = state.activeTab;
-  const arr = mode === 'notes' ? filteredNotes() : state[mode];
+  const arr = mode === 'notes' ? filteredNotes() : currentModeItems(mode);
   els.empty.hidden = arr.length > 0;
   if (arr.length === 0) {
     renderEmpty(mode);
@@ -1292,6 +1353,9 @@ function renderItems() {
         els.emptyTitle.textContent = filter === '__unfiled' ? 'В «Без папки» пока пусто' : `В папке «${filter}» пока пусто`;
         els.emptyText.textContent = 'Новая заметка, добавленная при выбранной папке, попадёт сюда.';
       }
+    } else if (mode === 'shopping' && activeSharedShoppingList()) {
+      els.emptyTitle.textContent = 'Общий список пока пуст';
+      els.emptyText.textContent = 'Добавьте покупку — её увидят все участники. Изменения появляются у них сами.';
     }
   }
   const fragment = document.createDocumentFragment();
@@ -1387,6 +1451,7 @@ function renderItems() {
 function renderAll() {
   renderTabs();
   renderHeader();
+  renderShoppingListsBar();
   renderItems();
   renderSyncUi();
   renderFrequentShopping();
@@ -1396,12 +1461,17 @@ function renderAll() {
 // ───────────────────────────── Действия со списками ─────────────────────────────
 
 function commit() {
-  saveState();
+  if (state.activeTab === 'shopping' && activeSharedShoppingList()) {
+    saveSharedStore();
+    scheduleSharedFlush(sharedStore.activeListId);
+  } else {
+    saveState();
+  }
   renderAll();
 }
 
 function toggleItem(mode, id) {
-  const item = state[mode].find((x) => x.id === id);
+  const item = currentModeItems(mode).find((x) => x.id === id);
   if (!item) return;
   item.done = !item.done;
   if (item.done) {
@@ -1410,7 +1480,7 @@ function toggleItem(mode, id) {
   } else {
     delete item.completedAt;
   }
-  markItemChanged(state, mode, id);
+  markModeItemChanged(mode, id);
   commit();
 }
 
@@ -1423,7 +1493,7 @@ function shortenForToast(text, max = 44) {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
-function offerUndoDelete(mode, items) {
+function offerUndoDelete(mode, items, sharedListId = null) {
   if (!items || items.length === 0) return;
   const copies = items.map(cloneItemForUndo);
   let message;
@@ -1438,18 +1508,25 @@ function offerUndoDelete(mode, items) {
   showToast(message, {
     actionLabel: 'Вернуть',
     duration: 8000,
-    onAction: () => restoreDeletedItems(mode, copies)
+    onAction: () => restoreDeletedItems(mode, copies, sharedListId)
   });
 }
 
-function restoreDeletedItems(mode, items) {
+function restoreDeletedItems(mode, items, sharedListId = null) {
+  const sharedList = sharedListId ? sharedStore.lists[sharedListId] : null;
+  if (sharedListId && !sharedList) {
+    setStatus('Этот общий список больше недоступен — вернуть пункт не получилось.', 'error');
+    return;
+  }
+  const targetItems = sharedList ? sharedList.items : state[mode];
   let restored = 0;
   for (const item of items) {
     if (!item || typeof item.id !== 'string') continue;
-    if (state[mode].some((x) => x.id === item.id)) continue;
+    if (targetItems.some((x) => x.id === item.id)) continue;
     const copy = cloneItemForUndo(item);
-    state[mode].push(copy);
-    markItemChanged(state, mode, copy.id);
+    targetItems.push(copy);
+    if (sharedList) markSharedShoppingItemChanged(sharedListId, copy.id);
+    else markItemChanged(state, mode, copy.id);
     freshIds.add(copy.id);
     restored += 1;
   }
@@ -1457,18 +1534,27 @@ function restoreDeletedItems(mode, items) {
     renderAll();
     return;
   }
-  commit();
+  if (sharedList) {
+    saveSharedStore();
+    scheduleSharedFlush(sharedListId);
+    renderAll();
+  } else {
+    commit();
+  }
   setStatus(restored === 1 ? 'Удалённое возвращено.' : `Возвращено ${restored} ${pluralRu(restored, ['пункт', 'пункта', 'пунктов'])}.`, 'good');
 }
 
 function deleteItem(mode, id) {
-  const item = state[mode].find((x) => x.id === id);
+  const sharedList = mode === 'shopping' ? activeSharedShoppingList() : null;
+  const arr = sharedList ? sharedList.items : state[mode];
+  const item = arr.find((x) => x.id === id);
   if (!item) return;
-  markItemDeleted(state, mode, id);
-  state[mode] = state[mode].filter((x) => x.id !== id);
+  markModeItemDeleted(mode, id);
+  if (sharedList) sharedList.items = arr.filter((x) => x.id !== id);
+  else state[mode] = arr.filter((x) => x.id !== id);
   drafts[mode] = drafts[mode] || '';
   commit();
-  offerUndoDelete(mode, [item]);
+  offerUndoDelete(mode, [item], sharedList ? sharedList.meta.id : null);
 }
 
 // ───────────────────────────── Редактирование пункта ─────────────────────────────
@@ -1596,7 +1682,7 @@ function editReadingNote() {
 }
 
 function openEditDialog(mode, id, { fromRead = false } = {}) {
-  const item = state[mode].find((x) => x.id === id);
+  const item = currentModeItems(mode).find((x) => x.id === id);
   if (!item) return;
   editingItem = { mode, id };
   editReturnToReadId = fromRead && mode === 'notes' ? id : null;
@@ -1648,7 +1734,7 @@ function setEditDueDay(which) {
 function saveEditedItem() {
   if (!editingItem) return;
   const { mode, id } = editingItem;
-  const item = state[mode].find((x) => x.id === id);
+  const item = currentModeItems(mode).find((x) => x.id === id);
   if (!item) {
     closeEditDialog();
     return;
@@ -1706,7 +1792,7 @@ function saveEditedItem() {
     if (nextNoteFolder) item.folder = nextNoteFolder;
     else delete item.folder;
   }
-  markItemChanged(state, mode, id);
+  markModeItemChanged(mode, id);
   commit();
   closeEditDialog();
   setStatus('Изменения сохранены.', 'good');
@@ -1715,29 +1801,36 @@ function saveEditedItem() {
 function clearDone() {
   const mode = state.activeTab;
   if (mode === 'notes') return;
-  const before = state[mode].length;
-  const removedItems = state[mode].filter((x) => x.done).map(cloneItemForUndo);
-  for (const item of state[mode]) {
-    if (item.done) markItemDeleted(state, mode, item.id);
+  const sharedList = mode === 'shopping' ? activeSharedShoppingList() : null;
+  const arr = sharedList ? sharedList.items : state[mode];
+  const before = arr.length;
+  const removedItems = arr.filter((x) => x.done).map(cloneItemForUndo);
+  for (const item of arr) {
+    if (item.done) markModeItemDeleted(mode, item.id);
   }
-  state[mode] = state[mode].filter((x) => !x.done);
-  const removed = before - state[mode].length;
+  const remaining = arr.filter((x) => !x.done);
+  if (sharedList) sharedList.items = remaining;
+  else state[mode] = remaining;
+  const removed = before - remaining.length;
   if (removed > 0) {
     commit();
-    offerUndoDelete(mode, removedItems);
+    offerUndoDelete(mode, removedItems, sharedList ? sharedList.meta.id : null);
   }
 }
 
 function addShoppingItems(items) {
+  const sharedList = activeSharedShoppingList();
+  const arr = sharedList ? sharedList.items : state.shopping;
   let added = 0;
   let duplicates = 0;
   for (const name of items) {
-    const existing = state.shopping.find((x) => lower(x.text) === lower(name));
+    const existing = arr.find((x) => lower(x.text) === lower(name));
     if (existing) {
       if (existing.done) {
         existing.done = false;
         delete existing.completedAt;
-        markItemChanged(state, 'shopping', existing.id);
+        if (sharedList) markSharedShoppingItemChanged(sharedList.meta.id, existing.id);
+        else markItemChanged(state, 'shopping', existing.id);
         added += 1;
       } else {
         duplicates += 1;
@@ -1745,8 +1838,9 @@ function addShoppingItems(items) {
       continue;
     }
     const item = { id: newId(), text: name, done: false, createdAt: Date.now(), order: nextItemOrder('shopping') };
-    state.shopping.push(item);
-    markItemChanged(state, 'shopping', item.id);
+    arr.push(item);
+    if (sharedList) markSharedShoppingItemChanged(sharedList.meta.id, item.id);
+    else markItemChanged(state, 'shopping', item.id);
     freshIds.add(item.id);
     added += 1;
   }
@@ -1799,8 +1893,7 @@ function submitRaw(raw) {
       return false;
     }
     const { added, duplicates } = addShoppingItems(items);
-    saveState();
-    renderAll();
+    commit();
     clearComposerDraft();
     if (added > 0) {
       const parts = [`Добавлено ${added} ${pluralRu(added, ['пункт', 'пункта', 'пунктов'])}.`];
@@ -3212,6 +3305,7 @@ function handleAuthStateChanged(user) {
     if (authWizardOpen) setAuthWizardState('syncing');
     renderSyncUi();
     startCloudSync(user);
+    startSharedLists(user);
   } else {
     const hadStoredHandoff = Boolean(safariHandoff);
     syncGeneration++;
@@ -3219,6 +3313,7 @@ function handleAuthStateChanged(user) {
     currentUser = null;
     authBusy = false;
     syncNowBusy = false;
+    stopSharedLists();
     if (!initial) {
       lastSyncAt = 0;
       saveLastSyncAt(0);
@@ -3227,9 +3322,13 @@ function handleAuthStateChanged(user) {
     syncStatusKind = '';
     showSyncError('');
     renderSyncUi();
+    renderAll();
+    if (els.sharedDialog && els.sharedDialog.open) renderSharedDialog();
     if (initial && hadStoredHandoff) {
       if (isIOSStandalone()) startSafariAuthWizard();
       else restoreSafariHandoff();
+    } else if (initial) {
+      maybeShowPendingSharedInviteDialog();
     }
   }
 }
@@ -3300,6 +3399,1308 @@ function initFirebase() {
     showSyncError('Синхронизация сейчас недоступна: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.');
   }
   renderSyncUi();
+}
+
+// ───────────────────────────── Общие списки покупок ─────────────────────────────
+// Общий список — отдельная коллекция sharedLists/{id} с пунктами items/{id}.
+// У каждого участника в его личном дереве есть «закладка» users/{uid}/shared/{id};
+// правила Firestore пускают к списку только при наличии закладки. Приглашение —
+// случайный ключ в sharedLists/{id}/invites/{token}, ссылка ведёт на ?join=…&key=….
+
+let sharedStore = emptySharedStore();
+let sharedGeneration = 0;
+let sharedPointerUnsub = null;
+let sharedListListeners = new Map();
+let sharedListFlushTimers = new Map();
+let sharedListFlushing = new Set();
+let sharedListFlushQueued = new Set();
+let sharedPointersReady = false;
+let sharedSyncError = '';
+let sharedDeniedIds = new Set();
+let pendingSharedInvite = loadPendingSharedInvite();
+let pendingSharedInviteBusy = false;
+let sharedDialogView = 'home';
+let sharedDialogListId = '';
+let sharedDialogInvites = [];
+let sharedDialogInvitesLoading = false;
+let sharedDialogBusy = false;
+let sharedDialogErrorText = '';
+let sharedDialogInfo = '';
+let sharedDialogConfirm = null;
+let sharedDialogNameDraft = '';
+let sharedDialogLoadSeq = 0;
+let sharedKeepPendingWhenClosing = false;
+
+function sharedStorageKey(uid) {
+  return `${SHARED_STORAGE_PREFIX}${uid}`;
+}
+
+function loadPendingSharedInvite() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_SHARED_INVITE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return null;
+    const listId = String(raw.listId || '');
+    const token = String(raw.token || '');
+    if (!SHARED_LIST_ID_RE.test(listId) || !SHARED_INVITE_TOKEN_RE.test(token)) return null;
+    const at = Number(raw.at) || Date.now();
+    if (Date.now() - at > 30 * 24 * 60 * 60 * 1000) return null;
+    return { listId, token, at };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingSharedInvite() {
+  try {
+    if (pendingSharedInvite) localStorage.setItem(PENDING_SHARED_INVITE_KEY, JSON.stringify(pendingSharedInvite));
+    else localStorage.removeItem(PENDING_SHARED_INVITE_KEY);
+  } catch { /* localStorage недоступен */ }
+}
+
+function setPendingSharedInvite(invite) {
+  pendingSharedInvite = invite ? { listId: invite.listId, token: invite.token, at: Date.now() } : null;
+  savePendingSharedInvite();
+}
+
+function clearPendingSharedInvite() {
+  pendingSharedInvite = null;
+  savePendingSharedInvite();
+}
+
+/** Забирает ?join=…&key=… из адреса в память/хранилище и очищает строку адреса. */
+function capturePendingSharedInviteFromLocation() {
+  const found = parseSharedInviteFromLocation(location.href);
+  if (!found) return;
+  setPendingSharedInvite(found);
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('join');
+    url.searchParams.delete('key');
+    history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch { /* история недоступна — не страшно */ }
+}
+
+function loadSharedStoreForUid(uid) {
+  try {
+    return normalizeSharedStore(JSON.parse(localStorage.getItem(sharedStorageKey(uid)) || 'null'));
+  } catch {
+    return emptySharedStore();
+  }
+}
+
+function saveSharedStore() {
+  if (!currentUser) return;
+  const lists = {};
+  for (const [id, list] of Object.entries(sharedStore.lists)) {
+    lists[id] = { meta: list.meta, role: list.role, items: list.items, sync: list.sync, members: list.members };
+  }
+  const activeListId = sharedStore.activeListId && lists[sharedStore.activeListId] ? sharedStore.activeListId : '';
+  sharedStore.activeListId = activeListId;
+  try {
+    localStorage.setItem(sharedStorageKey(currentUser.uid), JSON.stringify({ version: 1, activeListId, lists }));
+  } catch { /* localStorage недоступен */ }
+}
+
+function sharedMemberNameFor(user) {
+  const raw = user ? (user.displayName || (user.email ? user.email.split('@')[0] : '')) : '';
+  return cleanSharedMemberName(raw) || 'Участник';
+}
+
+function sharedActionError(error, fallback = 'Не получилось связаться с облаком. Проверьте интернет и попробуйте ещё раз.') {
+  const code = error && error.code;
+  if (code === 'permission-denied') return 'Нет доступа. Возможно, ссылка-приглашение устарела или вас исключили из списка.';
+  if (code === 'unavailable' || code === 'failed-precondition') return 'Нет связи с облаком. Попробуйте, когда появится интернет.';
+  if (code === 'unauthenticated') return 'Нужно снова войти через Google.';
+  return fallback;
+}
+
+function markSharedShoppingItemChanged(listId, itemId, now = Date.now()) {
+  const list = sharedStore.lists[listId];
+  if (!list) return;
+  const pseudo = sharedListSyncState(list);
+  markItemChanged(pseudo, 'shopping', itemId, now);
+  list.sync = pseudo.sync;
+}
+
+function markSharedShoppingItemDeleted(listId, itemId, now = Date.now()) {
+  const list = sharedStore.lists[listId];
+  if (!list) return;
+  const pseudo = sharedListSyncState(list);
+  markItemDeleted(pseudo, 'shopping', itemId, now);
+  list.sync = pseudo.sync;
+}
+
+function detachSharedList(id) {
+  const entry = sharedListListeners.get(id);
+  if (entry) {
+    sharedListListeners.delete(id);
+    for (const unsubscribe of entry.unsubs) {
+      try { unsubscribe(); } catch { /* слушатель уже отписан */ }
+    }
+  }
+  const timer = sharedListFlushTimers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    sharedListFlushTimers.delete(id);
+  }
+  sharedListFlushQueued.delete(id);
+}
+
+function scheduleSharedFlush(id, delay = 40) {
+  if (!currentUser || !fbDb || !sharedStore.lists[id]) return;
+  const previous = sharedListFlushTimers.get(id);
+  if (previous) clearTimeout(previous);
+  const generation = sharedGeneration;
+  const timer = setTimeout(() => {
+    sharedListFlushTimers.delete(id);
+    if (generation !== sharedGeneration) return;
+    flushSharedList(id, generation).catch((error) => {
+      console.warn('Не удалось сохранить общий список:', error && error.code ? error.code : error);
+    });
+  }, Math.max(0, delay));
+  sharedListFlushTimers.set(id, timer);
+}
+
+async function flushSharedList(id, generation = sharedGeneration, { render = false } = {}) {
+  if (!currentUser || !fbDb) return;
+  const list = sharedStore.lists[id];
+  if (!list) return;
+  const result = reconcileSharedList(list, list.remoteItems || [], Date.now());
+  if (result.needSave) {
+    list.items = result.items;
+    list.sync = result.sync;
+    saveSharedStore();
+    if (render && generation === sharedGeneration) renderAll();
+  }
+  if (!result.pushes.length) return;
+  if (sharedListFlushing.has(id)) {
+    sharedListFlushQueued.add(id);
+    return;
+  }
+  sharedListFlushing.add(id);
+  try {
+    const itemsRef = fbDb.collection('sharedLists').doc(id).collection('items');
+    const results = await Promise.allSettled(result.pushes.map((push) => itemsRef.doc(push.id).set(push.data)));
+    const failed = results.find((entry) => entry.status === 'rejected');
+    if (failed) throw failed.reason;
+    list.syncError = '';
+  } catch (error) {
+    if (generation !== sharedGeneration) return;
+    console.warn('Не удалось сохранить общий список:', error && error.code ? error.code : error);
+    if (error && error.code === 'permission-denied') {
+      sharedDeniedIds.add(id);
+      removeSharedListLocal(id);
+      return;
+    }
+    list.syncError = sharedActionError(error);
+    if (els.sharedDialog.open && sharedDialogListId === id) {
+      sharedDialogErrorText = list.syncError;
+      renderSharedDialog();
+    }
+  } finally {
+    sharedListFlushing.delete(id);
+    if (sharedListFlushQueued.has(id)) {
+      sharedListFlushQueued.delete(id);
+      scheduleSharedFlush(id, 0);
+    }
+  }
+}
+
+function removeSharedListLocal(id) {
+  const list = sharedStore.lists[id];
+  if (!list) return;
+  const wasActive = sharedStore.activeListId === id;
+  detachSharedList(id);
+  delete sharedStore.lists[id];
+  if (wasActive) sharedStore.activeListId = '';
+  if (wasActive && (listening || recognizer)) cancelDictation({ silent: true });
+  saveSharedStore();
+  renderAll();
+  if (els.sharedDialog.open) {
+    if (sharedDialogListId === id) {
+      sharedDialogLoadSeq++;
+      sharedDialogView = 'home';
+      sharedDialogListId = '';
+      sharedDialogInvites = [];
+      sharedDialogInvitesLoading = false;
+      sharedDialogConfirm = null;
+      sharedDialogBusy = false;
+      sharedDialogErrorText = '';
+      sharedDialogInfo = '';
+    }
+    renderSharedDialog();
+  }
+  if (wasActive) showToast('Общий список больше недоступен. Открыт личный список покупок.', { duration: 6000 });
+}
+
+function handleSharedListenerError(id, error, generation) {
+  if (generation !== sharedGeneration) return;
+  console.warn('Общий список: ошибка чтения', error && error.code ? error.code : error);
+  if (error && error.code === 'permission-denied') {
+    sharedDeniedIds.add(id);
+    removeSharedListLocal(id);
+    return;
+  }
+  const list = sharedStore.lists[id];
+  if (list) list.syncError = sharedActionError(error);
+}
+
+function attachSharedListListeners(id, generation) {
+  if (!fbDb || !currentUser || sharedListListeners.has(id)) return;
+  const entry = { unsubs: [] };
+  sharedListListeners.set(id, entry);
+  const listRef = fbDb.collection('sharedLists').doc(id);
+  const active = () => generation === sharedGeneration && sharedListListeners.get(id) === entry && sharedStore.lists[id];
+  entry.unsubs.push(listRef.onSnapshot((snapshot) => {
+    if (!active()) return;
+    const list = sharedStore.lists[id];
+    if (!snapshot.exists || snapshot.data().deleted === true) {
+      removeSharedListLocal(id);
+      return;
+    }
+    const meta = sharedListMetaFromDoc(id, snapshot.data());
+    const changed = JSON.stringify(meta) !== JSON.stringify(list.meta);
+    list.meta = meta;
+    if (!changed) return;
+    saveSharedStore();
+    renderAll();
+    if (els.sharedDialog.open) renderSharedDialog();
+  }, (error) => {
+    if (generation !== sharedGeneration) return;
+    handleSharedListenerError(id, error, generation);
+  }));
+  entry.unsubs.push(listRef.collection('members').onSnapshot((snapshot) => {
+    if (!active()) return;
+    const list = sharedStore.lists[id];
+    list.members = snapshot.docs.map((doc) => sharedMemberFromDoc(doc.id, doc.data()));
+    saveSharedStore();
+    if (els.sharedDialog.open && sharedDialogView === 'invite' && sharedDialogListId === id) renderSharedDialog();
+  }, (error) => {
+    if (generation !== sharedGeneration) return;
+    handleSharedListenerError(id, error, generation);
+  }));
+  entry.unsubs.push(listRef.collection('items').onSnapshot((snapshot) => {
+    if (!active()) return;
+    const list = sharedStore.lists[id];
+    list.remoteItems = docsToRemote('shopping', snapshot);
+    flushSharedList(id, generation, { render: true }).catch((error) => {
+      console.warn('Не удалось сверить общий список:', error && error.code ? error.code : error);
+    });
+  }, (error) => {
+    if (generation !== sharedGeneration) return;
+    handleSharedListenerError(id, error, generation);
+  }));
+}
+
+function ensureSharedListRuntime(id, pointer, metaOverride = null) {
+  let list = sharedStore.lists[id];
+  if (!list) {
+    const meta = metaOverride
+      ? sharedListMetaFromDoc(id, metaOverride)
+      : { id, name: 'Общий список', ownerUid: pointer.ownerUid || '', createdAt: 0, updatedAt: 0 };
+    list = { meta, role: pointer.role, items: [], sync: createSyncMeta(), members: [] };
+    sharedStore.lists[id] = list;
+  } else {
+    list.role = pointer.role;
+    if (metaOverride) list.meta = sharedListMetaFromDoc(id, metaOverride);
+    else if (list.meta && !list.meta.ownerUid) list.meta.ownerUid = pointer.ownerUid || '';
+  }
+  attachSharedListListeners(id, sharedGeneration);
+  return list;
+}
+
+function applySharedPointers(pointers, generation) {
+  if (generation !== sharedGeneration) return;
+  const byId = new Map(pointers.map((pointer) => [pointer.id, pointer]));
+  for (const id of [...Object.keys(sharedStore.lists)]) {
+    if (!byId.has(id)) detachSharedList(id);
+    if (!byId.has(id)) delete sharedStore.lists[id];
+  }
+  for (const id of [...sharedDeniedIds]) {
+    if (!byId.has(id)) sharedDeniedIds.delete(id);
+  }
+  for (const pointer of pointers) {
+    if (sharedDeniedIds.has(pointer.id)) continue;
+    ensureSharedListRuntime(pointer.id, pointer);
+  }
+  if (sharedStore.activeListId && !sharedStore.lists[sharedStore.activeListId]) {
+    sharedStore.activeListId = '';
+    if (listening || recognizer) cancelDictation({ silent: true });
+  }
+  saveSharedStore();
+  renderAll();
+  if (els.sharedDialog.open) renderSharedDialog();
+}
+
+function startSharedLists(user) {
+  if (!fbDb || !user) return;
+  const keepJoinView = sharedDialogView === 'join' && Boolean(pendingSharedInvite);
+  stopSharedLists();
+  if (keepJoinView) sharedDialogView = 'join';
+  sharedStore = loadSharedStoreForUid(user.uid);
+  sharedPointersReady = false;
+  sharedSyncError = '';
+  sharedDeniedIds = new Set();
+  const generation = sharedGeneration;
+  sharedPointerUnsub = fbDb.collection('users').doc(user.uid).collection('shared').onSnapshot((snapshot) => {
+    if (generation !== sharedGeneration) return;
+    sharedPointersReady = true;
+    sharedSyncError = '';
+    const pointers = snapshot.docs.map((doc) => sharedPointerFromDoc(doc.id, doc.data()));
+    applySharedPointers(pointers, generation);
+  }, (error) => {
+    if (generation !== sharedGeneration) return;
+    sharedPointersReady = true;
+    sharedSyncError = sharedActionError(error, 'Не удалось загрузить общие списки. Проверьте интернет и попробуйте ещё раз.');
+    console.warn('Общие списки недоступны:', error && error.code ? error.code : error);
+    renderAll();
+    if (els.sharedDialog.open) renderSharedDialog();
+  });
+  renderAll();
+  if (els.sharedDialog.open) renderSharedDialog();
+  if (pendingSharedInvite) acceptPendingSharedInvite();
+}
+
+function stopSharedLists() {
+  sharedGeneration++;
+  if (sharedPointerUnsub) {
+    try { sharedPointerUnsub(); } catch { /* уже отписан */ }
+    sharedPointerUnsub = null;
+  }
+  for (const id of [...sharedListListeners.keys()]) detachSharedList(id);
+  for (const timer of sharedListFlushTimers.values()) clearTimeout(timer);
+  sharedListFlushTimers.clear();
+  sharedListFlushing.clear();
+  sharedListFlushQueued.clear();
+  sharedStore = emptySharedStore();
+  sharedPointersReady = false;
+  sharedSyncError = '';
+  sharedDeniedIds = new Set();
+  pendingSharedInviteBusy = false;
+  sharedDialogInvites = [];
+  sharedDialogInvitesLoading = false;
+  sharedDialogConfirm = null;
+  sharedDialogListId = '';
+  sharedDialogView = 'home';
+  sharedDialogBusy = false;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  sharedDialogNameDraft = '';
+  sharedKeepPendingWhenClosing = false;
+  sharedDialogLoadSeq++;
+}
+
+function switchShoppingList(listId) {
+  if (listId === 'personal') {
+    if (!sharedStore.activeListId) return;
+    if (listening || recognizer) cancelDictation({ silent: true });
+    sharedStore.activeListId = '';
+    saveSharedStore();
+    renderAll();
+    setStatus('Открыт личный список покупок.', '');
+    return;
+  }
+  const list = sharedStore.lists[listId];
+  if (!list || sharedStore.activeListId === listId) return;
+  if (listening || recognizer) cancelDictation({ silent: true });
+  sharedStore.activeListId = listId;
+  saveSharedStore();
+  renderAll();
+  setStatus(`Открыт общий список «${list.meta.name}». Изменения видят все участники.`, 'good');
+}
+
+function renderShoppingListsBar() {
+  const bar = els.shoppingListsBar;
+  if (!bar) return;
+  if (state.activeTab !== 'shopping') {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  const fragment = document.createDocumentFragment();
+  const activeShared = activeSharedShoppingList();
+  const addChip = (listId, label, shared) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    const active = shared ? Boolean(activeShared && activeShared.meta.id === listId) : !activeShared;
+    button.className = `shopping-list-chip${active ? ' is-active' : ''}${shared ? ' is-shared' : ''}`;
+    button.dataset.listId = listId;
+    button.setAttribute('aria-pressed', String(active));
+    button.textContent = label;
+    button.title = shared ? `Общий список: ${label}` : 'Личный список покупок';
+    button.addEventListener('click', () => switchShoppingList(listId));
+    fragment.append(button);
+  };
+  addChip('personal', 'Мой список', false);
+  if (currentUser) {
+    const lists = Object.values(sharedStore.lists).sort((a, b) => String(a.meta.name).localeCompare(String(b.meta.name), 'ru-RU'));
+    for (const list of lists) addChip(list.meta.id, list.meta.name || 'Общий список', true);
+  }
+  const manage = document.createElement('button');
+  manage.type = 'button';
+  manage.id = 'openSharedListsBtn';
+  manage.className = 'shopping-list-manage';
+  manage.textContent = 'Общие списки';
+  manage.title = 'Создать общий список, пригласить участников или открыть настройки';
+  manage.addEventListener('click', () => openSharedDialog('home'));
+  fragment.append(manage);
+  bar.replaceChildren(fragment);
+}
+
+function maybeShowPendingSharedInviteDialog() {
+  if (!pendingSharedInvite || currentUser || sharedDialog.open || authWizardOpen || !authStateSettled) return;
+  openSharedDialog('join');
+}
+
+function makeSharedInviteToken() {
+  return makeHandoffCode();
+}
+
+async function acceptPendingSharedInvite() {
+  if (!pendingSharedInvite || pendingSharedInviteBusy || !currentUser || !fbDb || !firebaseReady) return;
+  pendingSharedInviteBusy = true;
+  const invite = pendingSharedInvite;
+  const uid = currentUser.uid;
+  try {
+    const listRef = fbDb.collection('sharedLists').doc(invite.listId);
+    const pointerRef = fbDb.collection('users').doc(uid).collection('shared').doc(invite.listId);
+    const pointerSnap = await pointerRef.get();
+    if (pointerSnap.exists) {
+      clearPendingSharedInvite();
+      const pointer = sharedPointerFromDoc(invite.listId, pointerSnap.data());
+      let existingMeta = null;
+      try {
+        const listSnap = await listRef.get();
+        if (listSnap.exists && listSnap.data().deleted !== true) existingMeta = sharedListMetaFromDoc(invite.listId, listSnap.data());
+      } catch { /* список мог быть уже закрыт */ }
+      ensureSharedListRuntime(invite.listId, pointer, existingMeta);
+      sharedStore.activeListId = invite.listId;
+      saveSharedStore();
+      renderAll();
+      if (sharedDialog.open) closeSharedDialog();
+      showToast('Этот общий список уже открыт.');
+      return;
+    }
+    const inviteSnap = await listRef.collection('invites').doc(invite.token).get();
+    if (!inviteSnap.exists) {
+      clearPendingSharedInvite();
+      throw Object.assign(new Error('invite-missing'), { code: 'permission-denied' });
+    }
+    const invitation = sharedInviteFromDoc(invite.token, inviteSnap.data());
+    if (!isSharedInviteActive(invitation, Date.now()) || !invitation.ownerUid) {
+      clearPendingSharedInvite();
+      throw Object.assign(new Error('invite-expired'), { code: 'permission-denied' });
+    }
+    const now = Date.now();
+    const memberName = sharedMemberNameFor(currentUser);
+    await pointerRef.set({ ownerUid: invitation.ownerUid, role: 'member', joinedAt: now, invite: invite.token });
+    let memberError = null;
+    try {
+      await listRef.collection('members').doc(uid).set({ uid, ownerUid: invitation.ownerUid, role: 'member', name: memberName, joinedAt: now });
+    } catch (error) {
+      memberError = error;
+      console.warn('Не удалось записать имя участника общего списка:', error && error.code ? error.code : error);
+    }
+    ensureSharedListRuntime(invite.listId, { id: invite.listId, ownerUid: invitation.ownerUid, role: 'member', joinedAt: now });
+    sharedStore.activeListId = invite.listId;
+    saveSharedStore();
+    clearPendingSharedInvite();
+    if (authWizardOpen && authWizardState === 'success') finishAuthWizardSuccess();
+    renderAll();
+    if (sharedDialog.open) closeSharedDialog();
+    showToast('Вы присоединились к общему списку. Он открыт во вкладке «Покупки».', { duration: 5000 });
+    if (memberError) console.warn('Общий список работает, но участник не появился в составе до повторной синхронизации.');
+  } catch (error) {
+    console.warn('Не удалось принять приглашение:', error && error.code ? error.code : error);
+    const wasDenied = error && error.code === 'permission-denied';
+    const message = wasDenied
+      ? 'Ссылка-приглашение устарела или отозвана. Попросите прислать новую.'
+      : sharedActionError(error, 'Не удалось присоединиться к общему списку. Проверьте интернет и попробуйте ещё раз.');
+    if (wasDenied) clearPendingSharedInvite();
+    sharedDialogErrorText = message;
+    if (sharedDialog.open) renderSharedDialog();
+    else showToast(message, { duration: 8000 });
+  } finally {
+    pendingSharedInviteBusy = false;
+  }
+}
+
+function setSharedDialogError(message) {
+  sharedDialogErrorText = message || '';
+  if (!els.sharedDialogError) return;
+  els.sharedDialogError.textContent = sharedDialogErrorText;
+  els.sharedDialogError.hidden = !sharedDialogErrorText;
+}
+
+function sharedNode(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function sharedButton(id, label, className, onClick, { disabled = false } = {}) {
+  const button = sharedNode('button', className, label);
+  button.type = 'button';
+  if (id) button.id = id;
+  button.disabled = Boolean(disabled);
+  if (onClick) button.addEventListener('click', onClick);
+  return button;
+}
+
+function resetSharedDialogAfterClose() {
+  sharedDialogLoadSeq++;
+  sharedDialogView = 'home';
+  sharedDialogListId = '';
+  sharedDialogInvites = [];
+  sharedDialogInvitesLoading = false;
+  sharedDialogBusy = false;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  sharedDialogConfirm = null;
+  sharedDialogNameDraft = '';
+  if (els.sharedDialogError) {
+    els.sharedDialogError.textContent = '';
+    els.sharedDialogError.hidden = true;
+  }
+}
+
+function openSharedDialog(view = 'home', listId = '') {
+  if (listening || recognizer) cancelDictation({ silent: true });
+  sharedDialogLoadSeq++;
+  sharedDialogView = view === 'invite' && listId ? 'invite' : (view === 'join' && pendingSharedInvite ? 'join' : 'home');
+  sharedDialogListId = sharedDialogView === 'invite' ? listId : '';
+  sharedDialogConfirm = null;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  sharedDialogNameDraft = '';
+  sharedDialogInvites = [];
+  sharedDialogInvitesLoading = false;
+  sharedDialogBusy = false;
+  renderSharedDialog();
+  if (!els.sharedDialog.open) els.sharedDialog.showModal();
+  if (sharedDialogView === 'invite') loadSharedInvitesForDialog(listId, sharedDialogLoadSeq);
+}
+
+function closeSharedDialog({ keepPending = false } = {}) {
+  if (!keepPending && sharedDialogView === 'join' && pendingSharedInvite) clearPendingSharedInvite();
+  sharedKeepPendingWhenClosing = Boolean(keepPending);
+  if (els.sharedDialog && els.sharedDialog.open) els.sharedDialog.close();
+  else resetSharedDialogAfterClose();
+}
+
+function openSettingsFromSharedDialog({ keepPending = false } = {}) {
+  closeSharedDialog({ keepPending });
+  openSettingsDialog();
+  if (telegramActive) setSettingsView('advanced');
+}
+
+function sharedDialogGoHome() {
+  sharedDialogLoadSeq++;
+  sharedDialogView = 'home';
+  sharedDialogListId = '';
+  sharedDialogConfirm = null;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  sharedDialogInvites = [];
+  sharedDialogInvitesLoading = false;
+  sharedDialogBusy = false;
+  renderSharedDialog();
+}
+
+async function sharedGateSignIn() {
+  if (sharedDialogBusy) return;
+  if (!firebaseReady) {
+    setSharedDialogError('Вход сейчас недоступен: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.');
+    renderSharedDialog();
+    return;
+  }
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  renderSharedDialog();
+  await signInWithGoogle();
+  sharedDialogBusy = false;
+  if (!els.sharedDialog.open) return;
+  if (!currentUser) {
+    setSharedDialogError(syncErrorText || 'Не удалось войти через Google. Попробуйте ещё раз.');
+  }
+  renderSharedDialog();
+}
+
+async function sharedJoinSignIn() {
+  if (sharedDialogBusy) return;
+  if (!firebaseReady) {
+    setSharedDialogError('Вход сейчас недоступен: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.');
+    renderSharedDialog();
+    return;
+  }
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  renderSharedDialog();
+  await signInWithGoogle();
+  sharedDialogBusy = false;
+  if (!currentUser) {
+    setSharedDialogError(syncErrorText || 'Не удалось войти через Google. Попробуйте ещё раз.');
+    renderSharedDialog();
+    return;
+  }
+  if (els.sharedDialog.open && pendingSharedInvite) {
+    sharedDialogView = 'join';
+    renderSharedDialog();
+    acceptPendingSharedInvite();
+  } else if (els.sharedDialog.open) {
+    renderSharedDialog();
+  }
+}
+
+function renderSharedSignInGate(body) {
+  els.sharedDialogTitle.textContent = 'Общие списки';
+  els.sharedDialogEyebrow.textContent = 'Покупки · вместе';
+  const intro = sharedNode('p', 'sheet-text',
+    'Общий список покупок можно вести вдвоём или всей семьёй: покупки и отметки сразу видны всем участникам. Для этого войдите через Google — так у каждого будут только свои списки и приглашения.');
+  body.append(intro);
+  if (!firebaseReady) {
+    body.append(sharedNode('p', 'sheet-note', 'Вход сейчас недоступен: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.'));
+  }
+  const actions = sharedNode('div', 'backup-actions shared-gate-actions');
+  if (isIOSStandalone()) {
+    actions.append(sharedButton('sharedGateSettings', 'Открыть настройки и войти', 'btn btn-primary btn-wide',
+      () => openSettingsFromSharedDialog(), { disabled: !firebaseReady }));
+    body.append(sharedNode('p', 'sheet-note',
+      'На iPad вход выполняется в браузере: Настройки → Синхронизация → «Войти через Google в браузере». После входа приглашение откроется само.'));
+  } else {
+    actions.append(sharedButton('sharedGateSignIn', 'Войти через Google', 'btn btn-primary btn-wide',
+      sharedGateSignIn, { disabled: sharedDialogBusy || !firebaseReady }));
+  }
+  actions.append(sharedButton('sharedGateClose', 'Закрыть', 'btn btn-ghost btn-wide', () => closeSharedDialog()));
+  body.append(actions);
+}
+
+function renderSharedJoinView(body) {
+  els.sharedDialogEyebrow.textContent = 'Общий список покупок';
+  if (currentUser) {
+    els.sharedDialogTitle.textContent = 'Присоединяемся…';
+    if (pendingSharedInvite) {
+      body.append(sharedNode('p', 'sheet-text', 'Открываем общий список. Это займёт пару секунд…'));
+      if (sharedDialogErrorText) {
+        const actions = sharedNode('div', 'backup-actions');
+        actions.append(sharedButton('sharedJoinRetry', 'Попробовать снова', 'btn btn-primary btn-wide', () => {
+          sharedDialogErrorText = '';
+          renderSharedDialog();
+          acceptPendingSharedInvite();
+        }));
+        actions.append(sharedButton('sharedJoinClose', 'Позже', 'btn btn-ghost btn-wide', () => closeSharedDialog()));
+        body.append(actions);
+      }
+    } else {
+      els.sharedDialogTitle.textContent = 'Приглашение';
+      body.append(sharedNode('p', 'sheet-text', 'Приглашение обработано. Если общий список не открылся, вернитесь к списку покупок и попробуйте ещё раз.'));
+      body.append(sharedButton('sharedJoinDone', 'Понятно', 'btn btn-ghost btn-wide', () => closeSharedDialog()));
+    }
+    return;
+  }
+  els.sharedDialogTitle.textContent = 'Вас пригласили';
+  body.append(sharedNode('p', 'sheet-text',
+    'Вас пригласили вести общий список покупок. Войдите через Google — после входа список появится во вкладке «Покупки», и его увидят все участники.'));
+  if (isIOSStandalone()) {
+    body.append(sharedNode('p', 'sheet-note',
+      'На iPad войдите через браузер: откройте Настройки → Синхронизация → «Войти через Google в браузере». После входа приглашение откроется само.'));
+    const actions = sharedNode('div', 'shared-gate-actions');
+    actions.append(sharedButton('sharedJoinSettings', 'Открыть настройки и войти', 'btn btn-primary btn-wide',
+      () => openSettingsFromSharedDialog({ keepPending: true }), { disabled: sharedDialogBusy || !firebaseReady }));
+    actions.append(sharedButton('sharedJoinLater', 'Не сейчас', 'btn btn-ghost btn-wide', () => closeSharedDialog()));
+    body.append(actions);
+  } else {
+    const actions = sharedNode('div', 'shared-gate-actions');
+    actions.append(sharedButton('sharedJoinSignIn', 'Войти через Google и присоединиться', 'btn btn-primary btn-wide',
+      sharedJoinSignIn, { disabled: sharedDialogBusy || !firebaseReady }));
+    actions.append(sharedButton('sharedJoinLater', 'Не сейчас', 'btn btn-ghost btn-wide', () => closeSharedDialog()));
+    body.append(actions);
+  }
+  if (!firebaseReady) body.append(sharedNode('p', 'sheet-note', 'Вход сейчас недоступен: проверьте интернет и обновите страницу.'));
+}
+
+function sortSharedMembers(members) {
+  return [...members].sort((a, b) => {
+    if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
+    return a.name.localeCompare(b.name, 'ru-RU');
+  });
+}
+
+function renderSharedHomeView(body) {
+  els.sharedDialogTitle.textContent = 'Общие списки';
+  els.sharedDialogEyebrow.textContent = 'Покупки · вместе';
+  body.append(sharedNode('p', 'sheet-text',
+    'Общий список — это отдельный список покупок для семьи или друзей. Создайте его и отправьте ссылку-приглашение: участники смогут добавлять покупки, отмечать купленное и видеть изменения друг друга.'));
+  if (sharedSyncError) {
+    body.append(sharedNode('p', 'settings-placeholder shared-sync-warning', sharedSyncError));
+  }
+  if (sharedDialogInfo) body.append(sharedNode('p', 'settings-hint is-ok shared-dialog-info', sharedDialogInfo));
+
+  const form = sharedNode('form', 'shared-create-form');
+  form.id = 'sharedCreateForm';
+  const label = sharedNode('label', 'edit-label', 'Новый общий список');
+  label.setAttribute('for', 'sharedListNameInput');
+  const row = sharedNode('div', 'shared-create-row');
+  const input = sharedNode('input', 'edit-input shared-name-input');
+  input.id = 'sharedListNameInput';
+  input.type = 'text';
+  input.maxLength = SHARED_NAME_MAX;
+  input.placeholder = 'Например: Семейные покупки';
+  input.autocomplete = 'off';
+  input.setAttribute('aria-label', 'Название нового общего списка');
+  input.value = sharedDialogNameDraft;
+  input.addEventListener('input', () => { sharedDialogNameDraft = input.value; });
+  const create = sharedNode('button', 'btn btn-primary shared-create-btn', 'Создать');
+  create.id = 'sharedListCreateBtn';
+  create.type = 'submit';
+  create.disabled = sharedDialogBusy;
+  row.append(input, create);
+  form.append(label, row);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    sharedDialogNameDraft = input.value;
+    createSharedList(input.value);
+  });
+  body.append(form);
+
+  const heading = sharedNode('h3', 'settings-heading shared-section-heading', 'Ваши общие списки');
+  body.append(heading);
+  const lists = Object.values(sharedStore.lists).sort((a, b) => {
+    return (Number(a.meta.createdAt) || 0) - (Number(b.meta.createdAt) || 0)
+      || String(a.meta.name).localeCompare(String(b.meta.name), 'ru-RU');
+  });
+  if (!lists.length) {
+    const placeholder = sharedNode('p', 'settings-placeholder',
+      currentUser && !sharedPointersReady ? 'Загружаем ваши общие списки…' : 'Пока нет общих списков. Создайте первый — и пригласите близких по ссылке.');
+    body.append(placeholder);
+  } else {
+    const container = sharedNode('div', 'shared-list-rows');
+    for (const list of lists) {
+      const id = list.meta.id;
+      const isOwner = list.meta.ownerUid === currentUser.uid;
+      const isActive = sharedStore.activeListId === id;
+      const rowEl = sharedNode('div', 'shared-list-row');
+      rowEl.dataset.listId = id;
+      const copy = sharedNode('div', 'shared-list-copy');
+      copy.append(sharedNode('strong', '', list.meta.name || 'Общий список'));
+      const metaParts = [isOwner ? 'Вы создатель' : 'Вы участник'];
+      const memberCount = (list.members || []).length;
+      if (memberCount > 0) metaParts.push(`${memberCount} ${pluralRu(memberCount, ['участник', 'участника', 'участников'])}`);
+      if (isActive) metaParts.push('открыт');
+      copy.append(sharedNode('span', '', metaParts.join(' · ')));
+      const actions = sharedNode('div', 'shared-list-actions');
+      const openButton = sharedButton('', isActive ? 'Открыт' : 'Открыть', 'btn btn-soft shared-row-btn', () => {
+        switchShoppingList(id);
+        closeSharedDialog();
+      }, { disabled: isActive || sharedDialogBusy });
+      openButton.dataset.action = 'open-shared';
+      const inviteButton = sharedButton('', 'Пригласить', 'btn btn-ghost shared-row-btn', () => openSharedDialog('invite', id), { disabled: sharedDialogBusy });
+      inviteButton.dataset.action = 'invite-shared';
+      actions.append(openButton, inviteButton);
+      rowEl.append(copy, actions);
+      container.append(rowEl);
+    }
+    body.append(container);
+  }
+  body.append(sharedNode('p', 'sheet-note',
+    'Личные списки, дела и заметки остаются только у вас. Общий список видят только приглашённые участники; владелец может в любой момент закрыть доступ или удалить список.'));
+}
+
+function renderSharedInviteView(body, list) {
+  const listId = list.meta.id;
+  const isOwner = list.meta.ownerUid === currentUser.uid;
+  els.sharedDialogTitle.textContent = list.meta.name || 'Общий список';
+  els.sharedDialogEyebrow.textContent = 'Общий список · настройки';
+  const back = sharedButton('sharedInviteBack', '← Все общие списки', 'btn btn-ghost shared-back-link', sharedDialogGoHome);
+  body.append(back);
+  if (sharedDialogInfo) body.append(sharedNode('p', 'settings-hint is-ok shared-dialog-info', sharedDialogInfo));
+
+  if (isOwner) {
+    const renameForm = sharedNode('form', 'shared-rename-form');
+    renameForm.id = 'sharedRenameForm';
+    renameForm.append(sharedNode('h3', 'settings-heading shared-section-heading', 'Название списка'));
+    const renameRow = sharedNode('div', 'shared-create-row');
+    const renameInput = sharedNode('input', 'edit-input shared-name-input');
+    renameInput.id = 'sharedRenameInput';
+    renameInput.type = 'text';
+    renameInput.maxLength = SHARED_NAME_MAX;
+    renameInput.value = list.meta.name || '';
+    renameInput.autocomplete = 'off';
+    renameInput.setAttribute('aria-label', 'Название общего списка');
+    const renameSave = sharedNode('button', 'btn btn-soft shared-create-btn', 'Сохранить');
+    renameSave.id = 'sharedRenameSave';
+    renameSave.type = 'submit';
+    renameSave.disabled = sharedDialogBusy;
+    renameRow.append(renameInput, renameSave);
+    renameForm.append(renameRow);
+    renameForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      renameSharedList(listId, renameInput.value);
+    });
+    body.append(renameForm);
+  }
+
+  const inviteHeading = sharedNode('h3', 'settings-heading shared-section-heading', 'Пригласить участника');
+  body.append(inviteHeading);
+  body.append(sharedNode('p', 'sheet-text shared-section-intro',
+    'Отправьте эту ссылку человеку, с которым хотите вести список. Он войдёт через Google и увидит те же покупки. Ссылка работает, пока не истечёт её срок или пока вы не создадите новую.'));
+  if (sharedDialogInvitesLoading) {
+    body.append(sharedNode('p', 'settings-placeholder', 'Готовим ссылку-приглашение…'));
+  } else {
+    const activeInvite = [...sharedDialogInvites]
+      .filter((invite) => isSharedInviteActive(invite, Date.now())
+        && Number(invite.generation) === Number(list.meta.inviteGeneration || 0))
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (activeInvite) {
+      const url = buildSharedInviteUrl(`${location.origin}${location.pathname}`, listId, activeInvite.id);
+      const linkInput = sharedNode('input', 'edit-input shared-invite-input');
+      linkInput.id = 'sharedInviteLink';
+      linkInput.type = 'text';
+      linkInput.readOnly = true;
+      linkInput.value = url;
+      linkInput.setAttribute('aria-label', 'Ссылка-приглашение в общий список');
+      linkInput.addEventListener('focus', () => linkInput.select());
+      linkInput.addEventListener('click', () => linkInput.select());
+      body.append(linkInput);
+      const actions = sharedNode('div', 'backup-actions shared-invite-actions');
+      actions.append(sharedButton('sharedInviteCopy', 'Скопировать ссылку', 'btn btn-primary', () => copySharedInvite(listId, activeInvite), { disabled: sharedDialogBusy }));
+      if (typeof navigator.share === 'function') {
+        actions.append(sharedButton('sharedInviteShare', 'Поделиться', 'btn btn-soft', () => shareSharedInvite(listId, activeInvite), { disabled: sharedDialogBusy }));
+      }
+      body.append(actions);
+      const until = formatBackupExportedAt(new Date(activeInvite.expiresAt).toISOString());
+      body.append(sharedNode('p', 'settings-hint',
+        `Ссылка действует до ${until}. Старую ссылку можно закрыть, создав новую.`));
+      body.append(sharedButton('sharedInviteNew', 'Создать новую ссылку', 'btn btn-ghost shared-new-invite', () => renewSharedInvite(listId), { disabled: sharedDialogBusy }));
+    } else {
+      body.append(sharedNode('p', 'settings-placeholder', 'Ссылка-приглашение пока не готова.'));
+      body.append(sharedButton('sharedInviteNew', 'Создать ссылку', 'btn btn-primary', () => renewSharedInvite(listId), { disabled: sharedDialogBusy }));
+    }
+  }
+
+  const membersHeading = sharedNode('h3', 'settings-heading shared-section-heading', 'Участники');
+  body.append(membersHeading);
+  const members = sortSharedMembers(list.members || []);
+  if (!members.length) {
+    body.append(sharedNode('p', 'settings-placeholder', isOwner ? 'Пока только вы. Пригласите участника по ссылке выше.' : 'Загружаем состав участников…'));
+  } else {
+    const membersEl = sharedNode('div', 'shared-members');
+    membersEl.id = 'sharedInviteMembers';
+    for (const member of members) {
+      const row = sharedNode('div', 'shared-member');
+      row.dataset.uid = member.uid;
+      const initial = (member.name || 'У').trim().charAt(0).toUpperCase() || 'У';
+      const avatar = sharedNode('span', 'shared-member-avatar', initial);
+      avatar.setAttribute('aria-hidden', 'true');
+      const copy = sharedNode('span', 'shared-member-copy');
+      copy.append(sharedNode('strong', '', sharedMemberLabel(member, currentUser.uid)));
+      const roleText = member.role === 'owner' || member.uid === list.meta.ownerUid ? 'создатель списка' : 'участник';
+      copy.append(sharedNode('span', '', roleText));
+      row.append(avatar, copy);
+      if (isOwner && member.uid !== currentUser.uid) {
+        const remove = sharedButton('', 'Исключить', 'btn btn-ghost shared-remove-member', () => {
+          sharedDialogConfirm = { type: 'remove', uid: member.uid, label: sharedMemberLabel(member, currentUser.uid) };
+          sharedDialogErrorText = '';
+          renderSharedDialog();
+        }, { disabled: sharedDialogBusy });
+        remove.dataset.action = 'remove-shared-member';
+        row.append(remove);
+      }
+      membersEl.append(row);
+    }
+    body.append(membersEl);
+  }
+
+  if (sharedDialogConfirm) {
+    const confirm = sharedNode('div', 'shared-confirm');
+    confirm.id = 'sharedConfirm';
+    let message = '';
+    let yesLabel = 'Да';
+    if (sharedDialogConfirm.type === 'delete') {
+      message = 'Удалить общий список для всех? Он исчезнет у всех участников, и вернуть его будет нельзя.';
+      yesLabel = 'Да, удалить';
+    } else if (sharedDialogConfirm.type === 'leave') {
+      message = 'Покинуть общий список? Он останется у остальных участников, а у вас исчезнет.';
+      yesLabel = 'Да, покинуть';
+    } else if (sharedDialogConfirm.type === 'remove') {
+      message = `Исключить участника «${sharedDialogConfirm.label}»? Он больше не увидит этот список.`;
+      yesLabel = 'Исключить';
+    }
+    confirm.append(sharedNode('p', 'shared-confirm-text', message));
+    const actions = sharedNode('div', 'backup-actions');
+    actions.append(sharedButton('sharedConfirmYes', yesLabel, 'btn btn-danger', () => {
+      const current = sharedDialogConfirm;
+      if (!current) return;
+      if (current.type === 'delete') deleteSharedList(listId);
+      else if (current.type === 'leave') leaveSharedList(listId);
+      else if (current.type === 'remove') removeSharedMember(listId, current.uid);
+    }, { disabled: sharedDialogBusy }));
+    actions.append(sharedButton('sharedConfirmCancel', 'Отмена', 'btn btn-soft', () => {
+      sharedDialogConfirm = null;
+      renderSharedDialog();
+    }, { disabled: sharedDialogBusy }));
+    confirm.append(actions);
+    body.append(confirm);
+  }
+
+  const dangerActions = sharedNode('div', 'backup-actions shared-danger-actions');
+  if (isOwner) {
+    dangerActions.append(sharedButton('sharedDeleteList', 'Удалить общий список', 'btn btn-ghost shared-danger-link', () => {
+      sharedDialogConfirm = { type: 'delete' };
+      sharedDialogErrorText = '';
+      renderSharedDialog();
+    }, { disabled: sharedDialogBusy }));
+  } else {
+    dangerActions.append(sharedButton('sharedLeaveList', 'Покинуть список', 'btn btn-ghost shared-danger-link', () => {
+      sharedDialogConfirm = { type: 'leave' };
+      sharedDialogErrorText = '';
+      renderSharedDialog();
+    }, { disabled: sharedDialogBusy }));
+  }
+  body.append(dangerActions);
+}
+
+function renderSharedDialog() {
+  if (!els.sharedDialogBody) return;
+  setSharedDialogError(sharedDialogErrorText);
+  const body = els.sharedDialogBody;
+  body.replaceChildren();
+  if (sharedDialogView === 'join') {
+    renderSharedJoinView(body);
+    return;
+  }
+  if (!currentUser) {
+    renderSharedSignInGate(body);
+    return;
+  }
+  if (sharedDialogView === 'invite' && sharedDialogListId && sharedStore.lists[sharedDialogListId]) {
+    renderSharedInviteView(body, sharedStore.lists[sharedDialogListId]);
+    return;
+  }
+  sharedDialogView = 'home';
+  renderSharedHomeView(body);
+}
+
+async function createSharedList(rawName) {
+  if (sharedDialogBusy) return;
+  if (!currentUser || !fbDb) return;
+  const name = cleanSharedName(rawName);
+  if (!name) {
+    setSharedDialogError('Введите название общего списка — например, «Семейные покупки».');
+    renderSharedDialog();
+    return;
+  }
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  renderSharedDialog();
+  const uid = currentUser.uid;
+  const now = Date.now();
+  const listRef = fbDb.collection('sharedLists').doc();
+  const id = listRef.id;
+  try {
+    await listRef.set({ name, ownerUid: uid, createdAt: now, updatedAt: now, deleted: false, inviteGeneration: 0 });
+    try {
+      // Состав можно записать только после того, как появилась личная закладка участника.
+      // Поэтому это две последовательные записи, а не одна атомарная пачка.
+      await fbDb.collection('users').doc(uid).collection('shared').doc(id).set({ ownerUid: uid, role: 'owner', joinedAt: now });
+      let memberError = null;
+      try {
+        await listRef.collection('members').doc(uid).set({ uid, ownerUid: uid, role: 'owner', name: sharedMemberNameFor(currentUser), joinedAt: now });
+      } catch (error) {
+        memberError = error;
+        console.warn('Не удалось записать владельца в состав общего списка:', error && error.code ? error.code : error);
+      }
+      if (memberError) console.warn('Общий список работает; состав можно восстановить повторной синхронизацией.');
+    } catch (error) {
+      try { await listRef.update({ deleted: true, updatedAt: Date.now() }); } catch { /* список останется недоступен */ }
+      throw error;
+    }
+    sharedDialogNameDraft = '';
+    ensureSharedListRuntime(id, { id, ownerUid: uid, role: 'owner', joinedAt: now }, { name, ownerUid: uid, createdAt: now, updatedAt: now, inviteGeneration: 0 });
+    sharedStore.activeListId = id;
+    saveSharedStore();
+    sharedDialogBusy = false;
+    sharedDialogView = 'home';
+    closeSharedDialog();
+    renderAll();
+    setStatus(`Общий список «${name}» создан. Откройте «Общие списки» → «Пригласить», чтобы позвать участника.`, 'good');
+  } catch (error) {
+    sharedDialogBusy = false;
+    console.warn('Не удалось создать общий список:', error && error.code ? error.code : error);
+    setSharedDialogError(sharedActionError(error, 'Не удалось создать общий список. Проверьте интернет и попробуйте ещё раз.'));
+    renderSharedDialog();
+  }
+}
+
+async function createFreshSharedInvite(listId) {
+  const list = sharedStore.lists[listId];
+  if (!list || !currentUser || !fbDb) throw new Error('Список недоступен');
+  const invitesRef = fbDb.collection('sharedLists').doc(listId).collection('invites');
+  const existing = await invitesRef.get();
+  const batch = fbDb.batch();
+  for (const doc of existing.docs) batch.delete(doc.ref);
+  const now = Date.now();
+  const token = makeSharedInviteToken();
+  const expiresAt = now + SHARED_INVITE_TTL_MS;
+  const data = {
+    createdAt: now, expiresAt, createdBy: currentUser.uid,
+    ownerUid: list.meta.ownerUid, generation: Number(list.meta.inviteGeneration) || 0
+  };
+  batch.set(invitesRef.doc(token), data);
+  await batch.commit();
+  return sharedInviteFromDoc(token, data);
+}
+
+async function loadSharedInvitesForDialog(listId, seq = sharedDialogLoadSeq) {
+  if (!fbDb || !currentUser) return;
+  sharedDialogInvitesLoading = true;
+  sharedDialogErrorText = '';
+  renderSharedDialog();
+  try {
+    const snapshot = await fbDb.collection('sharedLists').doc(listId).collection('invites').get();
+    if (seq !== sharedDialogLoadSeq || !els.sharedDialog.open || sharedDialogView !== 'invite' || sharedDialogListId !== listId) return;
+    let invites = snapshot.docs
+      .map((doc) => sharedInviteFromDoc(doc.id, doc.data()))
+      .filter((invite) => isSharedInviteActive(invite, Date.now())
+        && Number(invite.generation) === Number((sharedStore.lists[listId]?.meta.inviteGeneration) || 0));
+    if (!invites.length) {
+      const fresh = await createFreshSharedInvite(listId);
+      if (seq !== sharedDialogLoadSeq || sharedDialogListId !== listId) return;
+      invites = [fresh];
+    }
+    sharedDialogInvites = invites.sort((a, b) => b.createdAt - a.createdAt);
+  } catch (error) {
+    if (seq !== sharedDialogLoadSeq) return;
+    console.warn('Не удалось подготовить приглашение:', error && error.code ? error.code : error);
+    sharedDialogErrorText = sharedActionError(error, 'Не удалось подготовить ссылку-приглашение. Проверьте интернет и попробуйте ещё раз.');
+  } finally {
+    if (seq === sharedDialogLoadSeq) {
+      sharedDialogInvitesLoading = false;
+      if (els.sharedDialog.open && sharedDialogView === 'invite' && sharedDialogListId === listId) renderSharedDialog();
+    }
+  }
+}
+
+function sharedInviteUrl(listId, invite) {
+  return buildSharedInviteUrl(`${location.origin}${location.pathname}`, listId, invite.id);
+}
+
+async function copySharedInvite(listId, invite) {
+  const url = sharedInviteUrl(listId, invite);
+  if (!url) return;
+  const copied = await copyTextToClipboard(url);
+  if (copied) {
+    sharedDialogErrorText = '';
+    showToast('Ссылка-приглашение скопирована — отправьте её участнику.');
+  } else {
+    setSharedDialogError('Не удалось скопировать ссылку автоматически. Выделите её в поле и скопируйте вручную.');
+    renderSharedDialog();
+  }
+}
+
+async function shareSharedInvite(listId, invite) {
+  const url = sharedInviteUrl(listId, invite);
+  const list = sharedStore.lists[listId];
+  if (!url || !list) return;
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: 'Списки — общий список покупок',
+        text: `Присоединяйтесь к общему списку «${list.meta.name}» в «Списках»:`,
+        url
+      });
+      return;
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+    }
+  }
+  await copySharedInvite(listId, invite);
+}
+
+async function renewSharedInvite(listId) {
+  if (sharedDialogBusy) return;
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  const seq = sharedDialogLoadSeq;
+  renderSharedDialog();
+  try {
+    const fresh = await createFreshSharedInvite(listId);
+    if (seq !== sharedDialogLoadSeq || sharedDialogListId !== listId) return;
+    sharedDialogInvites = [fresh];
+    sharedDialogInfo = 'Новая ссылка готова. Старая ссылка больше не работает.';
+  } catch (error) {
+    if (seq !== sharedDialogLoadSeq) return;
+    console.warn('Не удалось обновить приглашение:', error && error.code ? error.code : error);
+    sharedDialogErrorText = sharedActionError(error, 'Не удалось создать новую ссылку. Попробуйте ещё раз.');
+  } finally {
+    sharedDialogBusy = false;
+    if (els.sharedDialog.open && seq === sharedDialogLoadSeq) renderSharedDialog();
+  }
+}
+
+async function renameSharedList(listId, rawName) {
+  if (sharedDialogBusy || !currentUser || !fbDb) return;
+  const list = sharedStore.lists[listId];
+  if (!list) return;
+  const name = cleanSharedName(rawName);
+  if (!name) {
+    setSharedDialogError('Название общего списка не может быть пустым.');
+    renderSharedDialog();
+    return;
+  }
+  if (cleanSharedName(list.meta.name) === name) {
+    sharedDialogErrorText = '';
+    sharedDialogInfo = 'Название не изменилось.';
+    renderSharedDialog();
+    return;
+  }
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  renderSharedDialog();
+  try {
+    const now = Date.now();
+    await fbDb.collection('sharedLists').doc(listId).update({ name, updatedAt: now });
+    if (sharedStore.lists[listId]) {
+      sharedStore.lists[listId].meta = { ...sharedStore.lists[listId].meta, name, updatedAt: now };
+      saveSharedStore();
+    }
+    sharedDialogInfo = 'Название сохранено.';
+    renderAll();
+  } catch (error) {
+    console.warn('Не удалось переименовать общий список:', error && error.code ? error.code : error);
+    sharedDialogErrorText = sharedActionError(error, 'Не удалось переименовать список. Попробуйте ещё раз.');
+  } finally {
+    sharedDialogBusy = false;
+    if (els.sharedDialog.open) renderSharedDialog();
+  }
+}
+
+async function removeSharedMember(listId, memberUid) {
+  if (sharedDialogBusy || !currentUser || !fbDb) return;
+  const list = sharedStore.lists[listId];
+  if (!list) return;
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  let reloadInvites = false;
+  renderSharedDialog();
+  try {
+    const listRef = fbDb.collection('sharedLists').doc(listId);
+    const invitesSnapshot = await listRef.collection('invites').get();
+    const nextGeneration = (Number(list.meta.inviteGeneration) || 0) + 1;
+    const now = Date.now();
+    const batch = fbDb.batch();
+    batch.delete(fbDb.collection('users').doc(memberUid).collection('shared').doc(listId));
+    batch.delete(listRef.collection('members').doc(memberUid));
+    for (const doc of invitesSnapshot.docs) batch.delete(doc.ref);
+    batch.update(listRef, { inviteGeneration: nextGeneration, updatedAt: now });
+    await batch.commit();
+    list.meta = { ...list.meta, inviteGeneration: nextGeneration, updatedAt: now };
+    list.members = (list.members || []).filter((member) => member.uid !== memberUid);
+    sharedDialogConfirm = null;
+    sharedDialogInfo = 'Участник исключён — доступ к списку закрыт.';
+    sharedDialogInvites = [];
+    sharedDialogInvitesLoading = false;
+    saveSharedStore();
+    reloadInvites = sharedDialogView === 'invite' && sharedDialogListId === listId;
+  } catch (error) {
+    console.warn('Не удалось исключить участника:', error && error.code ? error.code : error);
+    sharedDialogErrorText = sharedActionError(error, 'Не удалось исключить участника. Попробуйте ещё раз.');
+  } finally {
+    sharedDialogBusy = false;
+    if (els.sharedDialog.open) {
+      renderSharedDialog();
+      if (reloadInvites) {
+        sharedDialogInvitesLoading = true;
+        renderSharedDialog();
+        loadSharedInvitesForDialog(listId, sharedDialogLoadSeq);
+      }
+    }
+  }
+}
+
+async function leaveSharedList(listId) {
+  if (sharedDialogBusy || !currentUser || !fbDb) return;
+  const uid = currentUser.uid;
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  sharedDialogConfirm = null;
+  renderSharedDialog();
+  try {
+    const batch = fbDb.batch();
+    batch.delete(fbDb.collection('users').doc(uid).collection('shared').doc(listId));
+    batch.delete(fbDb.collection('sharedLists').doc(listId).collection('members').doc(uid));
+    await batch.commit();
+    sharedDialogBusy = false;
+    removeSharedListLocal(listId);
+    closeSharedDialog();
+    showToast('Вы покинули общий список. Он остался у остальных участников.');
+  } catch (error) {
+    sharedDialogBusy = false;
+    console.warn('Не удалось покинуть общий список:', error && error.code ? error.code : error);
+    sharedDialogErrorText = sharedActionError(error, 'Не удалось покинуть список. Попробуйте ещё раз.');
+    if (els.sharedDialog.open) renderSharedDialog();
+  }
+}
+
+async function deleteSharedList(listId) {
+  if (sharedDialogBusy || !currentUser || !fbDb) return;
+  sharedDialogBusy = true;
+  sharedDialogErrorText = '';
+  sharedDialogInfo = '';
+  sharedDialogConfirm = null;
+  renderSharedDialog();
+  try {
+    const listRef = fbDb.collection('sharedLists').doc(listId);
+    const [membersSnapshot, invitesSnapshot, itemsSnapshot] = await Promise.all([
+      listRef.collection('members').get(),
+      listRef.collection('invites').get(),
+      listRef.collection('items').get()
+    ]);
+    const batch = fbDb.batch();
+    let operations = 0;
+    for (const doc of itemsSnapshot.docs) { batch.delete(doc.ref); operations += 1; }
+    for (const doc of invitesSnapshot.docs) { batch.delete(doc.ref); operations += 1; }
+    const memberIds = new Set();
+    for (const doc of membersSnapshot.docs) {
+      memberIds.add(doc.id);
+      batch.delete(doc.ref); operations += 1;
+      batch.delete(fbDb.collection('users').doc(doc.id).collection('shared').doc(listId)); operations += 1;
+    }
+    if (!memberIds.has(currentUser.uid)) {
+      batch.delete(fbDb.collection('users').doc(currentUser.uid).collection('shared').doc(listId)); operations += 1;
+    }
+    batch.update(listRef, { deleted: true, updatedAt: Date.now() }); operations += 1;
+    if (operations > 490) throw Object.assign(new Error('Слишком много записей для одного удаления'), { code: 'too-many' });
+    await batch.commit();
+    sharedDeniedIds.add(listId);
+    sharedDialogBusy = false;
+    removeSharedListLocal(listId);
+    closeSharedDialog();
+    showToast('Общий список удалён для всех участников.', { duration: 5000 });
+  } catch (error) {
+    if (error && error.code === 'too-many') {
+      try {
+        await fbDb.collection('sharedLists').doc(listId).update({ deleted: true, updatedAt: Date.now() });
+        sharedDeniedIds.add(listId);
+        sharedDialogBusy = false;
+        removeSharedListLocal(listId);
+        closeSharedDialog();
+        showToast('Общий список закрыт и больше не виден участникам.', { duration: 5000 });
+        return;
+      } catch (fallbackError) {
+        error = fallbackError;
+      }
+    }
+    sharedDialogBusy = false;
+    console.warn('Не удалось удалить общий список:', error && error.code ? error.code : error);
+    sharedDialogErrorText = sharedActionError(error, 'Не удалось удалить общий список. Попробуйте ещё раз.');
+    if (els.sharedDialog.open) renderSharedDialog();
+  }
 }
 
 function setUpdateStatus(message, kind = '') {
@@ -3808,6 +5209,23 @@ els.settingsDialog.addEventListener('click', (event) => {
     && event.clientY >= rect.top && event.clientY <= rect.bottom;
   if (!inside) closeSettingsDialog();
 });
+els.sharedDialogClose.addEventListener('click', () => closeSharedDialog());
+els.sharedDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeSharedDialog();
+});
+els.sharedDialog.addEventListener('close', () => {
+  if (sharedDialogView === 'join' && pendingSharedInvite && !sharedKeepPendingWhenClosing) clearPendingSharedInvite();
+  sharedKeepPendingWhenClosing = false;
+  resetSharedDialogAfterClose();
+});
+els.sharedDialog.addEventListener('click', (event) => {
+  if (event.target !== els.sharedDialog) return;
+  const rect = els.sharedDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) closeSharedDialog();
+});
 
 els.googleSignIn.addEventListener('click', signInWithGoogle);
 els.checkUpdateBtn.addEventListener('click', checkForAppUpdate);
@@ -3852,6 +5270,7 @@ els.syncSignOut.addEventListener('click', signOutFromSync);
 window.addEventListener('online', () => {
   if (currentUser && !pendingSyncChoice) syncNow();
   else if (safariHandoff) pollHandoffNow();
+  if (currentUser) for (const id of Object.keys(sharedStore.lists)) scheduleSharedFlush(id, 0);
 });
 window.addEventListener('offline', () => {
   if (currentUser && !pendingSyncChoice) {
@@ -3862,6 +5281,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (currentUser && !pendingSyncChoice && syncListenersReady) scheduleCloudFlush(0);
   else if (safariHandoff && !currentUser) pollHandoffNow();
+  if (currentUser) for (const id of Object.keys(sharedStore.lists)) scheduleSharedFlush(id, 0);
 });
 window.addEventListener('resize', updateEntryPlaceholder);
 
@@ -4087,6 +5507,10 @@ function handleTelegramBack() {
   else if (dialog.id === 'noteReadDialog') closeNoteReadDialog();
   else if (dialog.id === 'installDialog') closeInstallDialog();
   else if (dialog.id === 'folderDialog') closeFolderRenameDialog();
+  else if (dialog.id === 'sharedDialog') {
+    if (sharedDialogView === 'invite' && !sharedDialogBusy) sharedDialogGoHome();
+    else closeSharedDialog();
+  }
   else if (dialog.id === 'authWizard') {
     if (typeof canCancelAuthWizard === 'function' && canCancelAuthWizard()) cancelAuthWizard();
   } else {
@@ -4244,6 +5668,7 @@ async function overwriteTelegramCloudWithState() {
 
 // ───────────────────────────── Старт и service worker ─────────────────────────────
 
+capturePendingSharedInviteFromLocation();
 els.entry.value = drafts[state.activeTab] || '';
 els.entry.readOnly = false;
 if (!SpeechRecognitionCtor) els.micBtn.classList.add('is-unsupported');
