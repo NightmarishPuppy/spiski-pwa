@@ -926,22 +926,25 @@ a.btn { text-decoration: none; }
   .btn-ghost:hover { background: rgba(255, 255, 255, 0.07); }
 }
 
-/* Широкий десктоп: используем пространство по бокам — боковое меню и две колонки заметок.
-   Планшеты (до 1099 px) и телефоны остаются в прежней компактной раскладке. */
+/* Широкий десктоп: полноэкранная рабочая оболочка — меню на всю высоту слева,
+   основная область справа, заметки в несколько колонок. Планшеты (до 1099 px)
+   и телефоны остаются в прежней компактной раскладке. */
 @media (min-width: 1100px) {
   .app {
-    width: min(100%, 1240px);
-    padding: max(28px, env(safe-area-inset-top)) 32px max(20px, env(safe-area-inset-bottom));
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 0;
     display: grid;
-    grid-template-columns: 228px minmax(0, 1fr);
+    grid-template-columns: 260px minmax(0, 1fr);
     grid-template-areas:
       "topbar topbar"
       "tabs banner"
       "tabs surface"
       "tabs composer";
     grid-template-rows: auto auto 1fr auto;
-    column-gap: 24px;
-    row-gap: 16px;
+    column-gap: 0;
+    row-gap: 0;
     align-items: stretch;
   }
   .app:has(.install-banner[hidden]) {
@@ -951,50 +954,70 @@ a.btn { text-decoration: none; }
       "tabs composer";
     grid-template-rows: auto 1fr auto;
   }
-  .topbar { grid-area: topbar; }
+  .topbar {
+    grid-area: topbar;
+    padding: 16px 28px;
+    background: rgba(255, 253, 248, 0.5);
+    border-bottom: 1px solid var(--line);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
   .tabs {
     grid-area: tabs;
-    align-self: start;
-    position: sticky;
-    top: max(20px, env(safe-area-inset-top));
+    align-self: stretch;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
     margin-top: 0;
-    padding: 8px;
-    border-radius: 22px;
+    padding: 22px 14px;
+    border: 0;
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+    background: rgba(255, 253, 248, 0.42);
+    box-shadow: none;
   }
   .tab {
     justify-content: flex-start;
     gap: 10px;
-    min-height: 52px;
+    min-height: 50px;
     padding: 10px 14px;
-    border-radius: 15px;
+    border-radius: 13px;
     font-size: calc(15px * var(--font-scale));
   }
   .tab-count { margin-left: auto; }
-  .install-banner { grid-area: banner; align-self: start; margin-top: 0; }
+  .install-banner {
+    grid-area: banner;
+    justify-self: center;
+    width: calc(100% - 56px);
+    max-width: 1440px;
+    margin: 16px 0 0;
+  }
   .surface {
     grid-area: surface;
-    width: 100%;
-    margin-top: 0;
-    padding: 28px 28px 22px;
-    border-radius: 30px;
+    justify-self: center;
+    width: calc(100% - 56px);
+    max-width: 1440px;
+    margin: 20px 0 0;
+    min-height: 0;
+    padding: 32px 36px 28px;
+    border-radius: 26px;
   }
-  .panel-heading h2 { font-size: calc(30px * var(--font-scale)); }
+  .panel-heading h2 { font-size: calc(32px * var(--font-scale)); }
   .composer-area {
     grid-area: composer;
-    margin-top: 0;
-    padding-left: 0;
-    padding-right: 0;
+    justify-self: center;
+    width: calc(100% - 56px);
+    max-width: 1440px;
+    margin: 0;
+    padding: 14px 0 max(16px, env(safe-area-inset-bottom));
   }
   body[data-mode="notes"] .items {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 14px;
     align-items: start;
-    margin-top: 18px;
+    margin-top: 20px;
   }
   body[data-mode="notes"] .items:empty { display: none; }
 }
