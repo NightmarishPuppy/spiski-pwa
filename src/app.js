@@ -33,7 +33,7 @@ const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
 const SHARED_STORAGE_PREFIX = 'spiski-pwa.shared.v1.';
 const PENDING_SHARED_INVITE_KEY = 'spiski-pwa.shared-invite.v1';
-const APP_VERSION = '0.16.0';
+const APP_VERSION = '0.16.1';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -167,6 +167,7 @@ const els = {
   googleSignIn: $('googleSignIn'),
   safariSignInLink: $('safariSignInLink'),
   safariHandoffNote: $('safariHandoffNote'),
+  telegramSignInNote: $('telegramSignInNote'),
   syncSignedOut: $('syncSignedOut'),
   syncSignedOutIntro: $('syncSignedOutIntro'),
   syncSignedIn: $('syncSignedIn'),
@@ -2397,6 +2398,7 @@ let handoffPollToken = 0;
 let handoffBusy = false;
 let handoffPreparing = false;
 let handoffRetryAfter = 0;
+let handoffOpenAfterPrepare = false;
 let authWizardOpen = false;
 let authWizardState = 'idle';
 let authWizardError = '';
@@ -2421,7 +2423,44 @@ function makeHandoffCode() {
 }
 
 function safariHelperUrl(code) {
-  return `${SAFARI_AUTH_URL}?code=${encodeURIComponent(code)}&embedded=1`;
+  const embedded = isIOSStandalone() || (telegramActive && telegramIsIOS());
+  return `${SAFARI_AUTH_URL}?code=${encodeURIComponent(code)}${embedded ? '&embedded=1' : ''}`;
+}
+
+function telegramIsIOS() {
+  const platform = String((telegramWebApp && telegramWebApp.platform) || '').toLowerCase();
+  if (platform) return /ios|iphone|ipad/.test(platform);
+  const nav = window.navigator || {};
+  const ua = nav.userAgent || '';
+  return /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && Number(nav.maxTouchPoints || 0) > 1);
+}
+
+/**
+ * В Telegram обычный signInWithPopup/signInWithRedirect не годится: Google-сессия остаётся
+ * в отдельном окне и не возвращается в Mini App. Открываем helper во внешнем браузере,
+ * а результат он передаёт в Mini App через authHandoffs (как Safari-handoff на iPad).
+ */
+function openTelegramSignInInBrowser(code) {
+  if (!telegramActive || !code) return false;
+  const url = safariHelperUrl(code);
+  try {
+    if (telegramWebApp && typeof telegramWebApp.openLink === 'function') {
+      telegramWebApp.openLink(url, { try_instant_view: false });
+      return true;
+    }
+    const opened = window.open(url, '_blank', 'noopener');
+    if (opened) return true;
+  } catch (error) {
+    console.warn('Не удалось открыть браузер из Telegram:', error && error.message ? error.message : error);
+  }
+  if (authWizardOpen) showToast('Не удалось открыть браузер. Нажмите «Открыть браузер ещё раз».', { duration: 5000 });
+  return false;
+}
+
+function maybeOpenTelegramSignInAfterPrepare() {
+  if (!telegramActive || !handoffOpenAfterPrepare || !safariHandoff || !safariHandoff.docReady) return;
+  handoffOpenAfterPrepare = false;
+  openTelegramSignInInBrowser(safariHandoff.code);
 }
 
 function loadStoredSafariHandoff() {
@@ -2463,6 +2502,7 @@ function stopHandoffPolling() {
 function clearSafariHandoff() {
   stopHandoffPolling();
   safariHandoff = null;
+  handoffOpenAfterPrepare = false;
   saveSafariHandoff();
   updateSafariLinkUi();
 }
@@ -2515,6 +2555,7 @@ async function checkHandoffOnce(code) {
       safariHandoff.docReady = true;
       updateSafariLinkUi();
       if (authWizardOpen && authWizardState === 'preparing') setAuthWizardState('waiting');
+      maybeOpenTelegramSignInAfterPrepare();
     }
     if (data.status === 'ready' && typeof data.idToken === 'string') {
       await completeSafariHandoff(code, data);
@@ -2582,6 +2623,7 @@ async function restoreSafariHandoff() {
     if (!safariHandoff.docReady) {
       safariHandoff.docReady = true;
       updateSafariLinkUi();
+      maybeOpenTelegramSignInAfterPrepare();
     }
     const data = snap.exists ? (snap.data() || {}) : null;
     if (!data) {
@@ -2601,6 +2643,7 @@ async function restoreSafariHandoff() {
       return;
     }
     if (authWizardOpen && authWizardState === 'preparing') setAuthWizardState('waiting');
+    maybeOpenTelegramSignInAfterPrepare();
     startHandoffPolling(code);
   } catch (error) {
     handoffPreparing = false;
@@ -2617,6 +2660,7 @@ async function restoreSafariHandoff() {
     }
     // Сети нет: при её появлении повторим.
     if (authWizardOpen && authWizardState === 'preparing' && safariHandoff.docReady) setAuthWizardState('waiting');
+    maybeOpenTelegramSignInAfterPrepare();
     startHandoffPolling(code);
   }
 }
@@ -2653,6 +2697,7 @@ function ensureSafariHandoff() {
     if (syncStatusKind === 'busy') setSyncStatus('', '');
     startHandoffPolling(code);
     if (authWizardOpen && authWizardState === 'preparing') setAuthWizardState('waiting');
+    maybeOpenTelegramSignInAfterPrepare();
   }).catch((error) => {
     handoffPreparing = false;
     if (!safariHandoff || safariHandoff.code !== code) return;
@@ -2705,6 +2750,11 @@ function updateAuthWizardCountdown() {
 function renderAuthWizard() {
   if (!els.authWizard) return;
   const state = authWizardState;
+  if (els.authWizardSteps) {
+    els.authWizardSteps.innerHTML = telegramActive
+      ? '<li>В открывшемся браузере нажмите <strong>«Продолжить с Google»</strong>.</li><li>Выберите аккаунт, с которым вы уже вошли в браузере. Если Google просит пароль, откройте эту страницу в обычном браузере (Chrome, Safari или другой).</li><li>Вернитесь в Telegram — вход завершится сам.</li>'
+      : '<li>В браузере нажмите <strong>«Продолжить с Google»</strong>.</li><li>Если Google просит пароль — нажмите вверху справа значок <strong>«Открыть в браузере»</strong> (кружок с компасом).</li><li>Выберите аккаунт и вернитесь в «Списки» — мы проверим всё сами.</li>';
+  }
   els.authWizardSpinner.hidden = !AUTH_WIZARD_BUSY_STATES.includes(state);
   els.authWizardSuccess.hidden = state !== 'success';
   els.authWizardSteps.hidden = state !== 'waiting';
@@ -2726,7 +2776,9 @@ function renderAuthWizard() {
       break;
     case 'waiting': {
       title = 'Вход в браузере';
-      text = 'Выберите Google-аккаунт в открывшемся окне. Затем просто вернитесь в «Списки» — вход завершится сам.';
+      text = telegramActive
+        ? 'Выберите Google-аккаунт в открывшемся браузере. Затем просто вернитесь в Telegram — вход завершится сам.'
+        : 'Выберите Google-аккаунт в открывшемся окне. Затем просто вернитесь в «Списки» — вход завершится сам.';
       const ready = Boolean(safariHandoff && safariHandoff.docReady && safariHandoff.expiresAt > Date.now());
       els.authWizardOpenLink.hidden = !ready;
       if (ready) els.authWizardOpenLink.setAttribute('href', safariHelperUrl(safariHandoff.code));
@@ -2895,7 +2947,8 @@ function renderSyncUi() {
   if (!els.syncSignedOut) return;
   renderSyncLog();
   const signedIn = Boolean(currentUser);
-  const safariMode = isIOSStandalone();
+  const iosStandalone = isIOSStandalone();
+  const handoffMode = iosStandalone || telegramActive;
   els.syncSignedOut.hidden = signedIn;
   els.syncSignedIn.hidden = !signedIn;
   if (els.syncSignedOutIntro) {
@@ -2903,12 +2956,13 @@ function renderSyncUi() {
       ? 'Внутри Telegram списки уже сохраняются в облаке Telegram. Чтобы они были общими с обычным приложением на iPad, телефоне и компьютере, войдите через Google.'
       : 'Войдите, чтобы покупки, дела и заметки были одинаковыми на iPad, телефоне и компьютере. Без интернета приложение продолжит работать.';
   }
-  els.googleSignIn.hidden = safariMode;
+  els.googleSignIn.hidden = handoffMode;
   els.googleSignIn.disabled = authBusy || !firebaseReady;
-  els.safariSignInLink.hidden = !safariMode;
-  els.safariHandoffNote.hidden = !safariMode;
+  els.safariSignInLink.hidden = !handoffMode;
+  els.safariHandoffNote.hidden = !iosStandalone;
+  if (els.telegramSignInNote) els.telegramSignInNote.hidden = !telegramActive;
   if (!signedIn) {
-    if (safariMode && firebaseReady && authStateSettled && !authBusy && !handoffBusy && !handoffPreparing && !authWizardOpen && Date.now() >= handoffRetryAfter) {
+    if (handoffMode && firebaseReady && authStateSettled && !authBusy && !handoffBusy && !handoffPreparing && !authWizardOpen && Date.now() >= handoffRetryAfter) {
       ensureSafariHandoff();
     }
     updateSafariLinkUi();
@@ -3325,7 +3379,7 @@ function handleAuthStateChanged(user) {
     renderAll();
     if (els.sharedDialog && els.sharedDialog.open) renderSharedDialog();
     if (initial && hadStoredHandoff) {
-      if (isIOSStandalone()) startSafariAuthWizard();
+      if (isIOSStandalone() || telegramActive) startSafariAuthWizard();
       else restoreSafariHandoff();
     } else if (initial) {
       maybeShowPendingSharedInviteDialog();
@@ -4064,11 +4118,13 @@ function renderSharedSignInGate(body) {
     body.append(sharedNode('p', 'sheet-note', 'Вход сейчас недоступен: не удалось загрузить Firebase. Проверьте интернет и обновите страницу.'));
   }
   const actions = sharedNode('div', 'backup-actions shared-gate-actions');
-  if (isIOSStandalone()) {
+  if (isIOSStandalone() || telegramActive) {
     actions.append(sharedButton('sharedGateSettings', 'Открыть настройки и войти', 'btn btn-primary btn-wide',
       () => openSettingsFromSharedDialog(), { disabled: !firebaseReady }));
     body.append(sharedNode('p', 'sheet-note',
-      'На iPad вход выполняется в браузере: Настройки → Синхронизация → «Войти через Google в браузере». После входа приглашение откроется само.'));
+      telegramActive
+        ? 'В Telegram вход выполняется в браузере: нажмите «Открыть настройки и войти» → «Войти через Google в браузере». После входа вернитесь в «Общие списки».'
+        : 'На iPad вход выполняется в браузере: Настройки → Синхронизация → «Войти через Google в браузере». После входа приглашение откроется само.'));
   } else {
     actions.append(sharedButton('sharedGateSignIn', 'Войти через Google', 'btn btn-primary btn-wide',
       sharedGateSignIn, { disabled: sharedDialogBusy || !firebaseReady }));
@@ -4103,9 +4159,11 @@ function renderSharedJoinView(body) {
   els.sharedDialogTitle.textContent = 'Вас пригласили';
   body.append(sharedNode('p', 'sheet-text',
     'Вас пригласили вести общий список покупок. Войдите через Google — после входа список появится во вкладке «Покупки», и его увидят все участники.'));
-  if (isIOSStandalone()) {
+  if (isIOSStandalone() || telegramActive) {
     body.append(sharedNode('p', 'sheet-note',
-      'На iPad войдите через браузер: откройте Настройки → Синхронизация → «Войти через Google в браузере». После входа приглашение откроется само.'));
+      telegramActive
+        ? 'В Telegram вход выполняется в браузере: в «Дополнительно» → «Синхронизация» нажмите «Войти через Google в браузере». После входа приглашение откроется само.'
+        : 'На iPad войдите через браузер: откройте Настройки → Синхронизация → «Войти через Google в браузере». После входа приглашение откроется само.'));
     const actions = sharedNode('div', 'shared-gate-actions');
     actions.append(sharedButton('sharedJoinSettings', 'Открыть настройки и войти', 'btn btn-primary btn-wide',
       () => openSettingsFromSharedDialog({ keepPending: true }), { disabled: sharedDialogBusy || !firebaseReady }));
@@ -5240,11 +5298,22 @@ els.safariSignInLink.addEventListener('click', (event) => {
   }
   if (!safariHandoff || !safariHandoff.docReady) {
     event.preventDefault();
+    if (telegramActive) handoffOpenAfterPrepare = true;
     startSafariAuthWizard();
     return;
   }
   // Ссылка готова: открываем блокирующий экран ожидания и даём якорю открыть браузер.
   startSafariAuthWizard();
+  if (telegramActive) {
+    // В Telegram нельзя полагаться на popup/redirect Firebase: открываем helper через
+    // Telegram.WebApp.openLink во внешнем браузере, а результат возвращаем через authHandoffs.
+    event.preventDefault();
+    openTelegramSignInInBrowser(safariHandoff.code);
+  }
+});
+els.authWizardOpenLink.addEventListener('click', (event) => {
+  if (!telegramActive || !safariHandoff || !safariHandoff.docReady) return;
+  if (openTelegramSignInInBrowser(safariHandoff.code)) event.preventDefault();
 });
 els.authWizardPrimary.addEventListener('click', () => {
   if (authWizardState === 'success') finishAuthWizardSuccess();
