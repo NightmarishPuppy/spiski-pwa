@@ -162,6 +162,7 @@ export function reconcile(state, remote, { now = Date.now() } = {}) {
     for (const id of ids) {
       const localItem = localItems.get(id);
       const localTomb = Number(localDeleted[id] || 0);
+      const localIsDeleted = !localItem && localTomb > 0;
       const localTime = localItem
         ? Math.max(Number(localUpdated[id] || 0), Number(localItem.createdAt) || 0)
         : localTomb;
@@ -171,7 +172,12 @@ export function reconcile(state, remote, { now = Date.now() } = {}) {
       const remoteTime = remoteDoc ? Number(remoteDoc.updatedAt) || 0 : 0;
       const hasRemote = Boolean(remoteDoc) && remoteTime > 0 && (remoteDeleted || remoteTextOk);
 
-      if (hasRemote && remoteTime >= localTime) {
+      // При равных метках побеждает удаление: запись, удалённая на одном устройстве,
+      // не должна воскресать из-за одновременного изменения на другом. Более позднее
+      // изменение (или явное возвращение через «Вернуть») по-прежнему важнее старого удаления.
+      const remoteWins = hasRemote && (remoteTime > localTime
+        || (remoteTime === localTime && (remoteDeleted || !localIsDeleted)));
+      if (remoteWins) {
         if (remoteDeleted) {
           result.delete(id);
           nextDeleted[id] = remoteTime;

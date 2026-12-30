@@ -635,8 +635,15 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .sync-log-event.is-ok .sync-log-text { color: var(--accent-ink); }
 .sync-log-event.is-error .sync-log-text { color: var(--danger); }
 .sync-log-empty { color: var(--muted); }
-#syncChoice { margin-top: 2px; }
-#syncChoice .sheet-text { margin-top: 10px; }
+.sync-auto-note { margin: 10px 2px 0; color: var(--muted); font-size: calc(12px * var(--font-scale)); line-height: 1.5; }
+.sync-more { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.sync-more > summary { width: fit-content; padding: 3px 0; cursor: pointer; font-size: calc(12px * var(--font-scale)); font-weight: 650; color: var(--ink-soft); }
+.sync-more[open] > summary { margin-bottom: 8px; }
+.sync-more-body { display: flex; flex-direction: column; gap: 4px; }
+.sync-more-body .backup-actions { margin-top: 4px; }
+.sync-more-title { margin: 12px 2px 0; font-size: calc(12.5px * var(--font-scale)); font-weight: 700; color: var(--ink-soft); }
+#syncManual .settings-hint { margin-top: 3px; }
+#syncManual .backup-choice { margin-top: 8px; }
 .btn:disabled { opacity: 0.55; cursor: default; transform: none; }
 .backup-stats {
   margin: 14px 0 0; padding: 12px 14px; border-radius: 16px;

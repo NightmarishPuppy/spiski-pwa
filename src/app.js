@@ -34,15 +34,15 @@ const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
 const SHARED_STORAGE_PREFIX = 'spiski-pwa.shared.v1.';
 const PENDING_SHARED_INVITE_KEY = 'spiski-pwa.shared-invite.v1';
-// Заполним адресом развёрнутого Cloudflare Worker перед выпуском 0.17.0.
-// window.__SPISKI_REMINDER_API_URL__ используется только локальными браузерными тестами.
+// Адрес развёрнутого Cloudflare Worker; window.__SPISKI_REMINDER_API_URL__
+// используется только локальными браузерными тестами.
 const TELEGRAM_REMINDER_API = 'https://spiski-reminders.nightmarishpuppy-spiski.workers.dev';
 const HAS_REMINDER_API_OVERRIDE = typeof window !== 'undefined' && typeof window.__SPISKI_REMINDER_API_URL__ === 'string';
 const TELEGRAM_REMINDER_API_URL = HAS_REMINDER_API_OVERRIDE ? window.__SPISKI_REMINDER_API_URL__ : TELEGRAM_REMINDER_API;
 const TELEGRAM_REMINDER_SYNC_DELAY_MS = 900;
 const TELEGRAM_REMINDER_RETRY_MIN_MS = 15000;
 const TELEGRAM_REMINDER_RETRY_MAX_MS = 60000;
-const APP_VERSION = '0.17.0';
+const APP_VERSION = '0.17.1';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -184,13 +184,12 @@ const els = {
   syncAccountName: $('syncAccountName'),
   syncAccountEmail: $('syncAccountEmail'),
   syncStatus: $('syncStatus'),
-  syncChoice: $('syncChoice'),
   syncActions: $('syncActions'),
-  syncChoiceMerge: $('syncChoiceMerge'),
   syncChoiceCloud: $('syncChoiceCloud'),
   syncChoiceLocal: $('syncChoiceLocal'),
   syncNow: $('syncNow'),
   syncSignOut: $('syncSignOut'),
+  syncAdvanced: $('syncAdvanced'),
   syncError: $('syncError'),
   syncLast: $('syncLast'),
   syncLogDetails: $('syncLogDetails'),
@@ -247,15 +246,11 @@ const els = {
   authWizardText: $('authWizardText'),
   authWizardSteps: $('authWizardSteps'),
   authWizardCountdown: $('authWizardCountdown'),
-  authWizardChoice: $('authWizardChoice'),
   authWizardError: $('authWizardError'),
   authWizardPrimary: $('authWizardPrimary'),
   authWizardSecondary: $('authWizardSecondary'),
   authWizardOpenLink: $('authWizardOpenLink'),
   authWizardCancel: $('authWizardCancel'),
-  wizardChoiceMerge: $('wizardChoiceMerge'),
-  wizardChoiceCloud: $('wizardChoiceCloud'),
-  wizardChoiceLocal: $('wizardChoiceLocal'),
   sharedDialog: $('sharedDialog'),
   sharedDialogClose: $('sharedDialogClose'),
   sharedDialogTitle: $('sharedDialogTitle'),
@@ -2245,17 +2240,6 @@ function emptyRemoteSnapshot() {
   return { shopping: [], tasks: [], notes: [], prefs: null };
 }
 
-function countLocalItems() {
-  return SYNC_COLLECTIONS.reduce((sum, col) => sum + state[col].length, 0);
-}
-
-function countRemoteItems(remote) {
-  return SYNC_COLLECTIONS.reduce(
-    (sum, col) => sum + (remote[col] || []).filter((doc) => doc && !doc.deleted && typeof doc.text === 'string' && doc.text.trim()).length,
-    0
-  );
-}
-
 function friendlyAuthError(error) {
   const code = error && error.code;
   switch (code) {
@@ -2786,7 +2770,6 @@ function renderAuthWizard() {
   els.authWizardSuccess.hidden = state !== 'success';
   els.authWizardSteps.hidden = state !== 'waiting';
   els.authWizardCountdown.hidden = state !== 'waiting';
-  els.authWizardChoice.hidden = state !== 'choice';
   els.authWizardError.hidden = state !== 'error';
   els.authWizardError.textContent = state === 'error' ? authWizardError : '';
   els.authWizardPrimary.hidden = true;
@@ -2824,10 +2807,6 @@ function renderAuthWizard() {
     case 'syncing':
       title = 'Загружаем ваши списки…';
       text = 'Это первая синхронизация. Пожалуйста, не закрывайте приложение.';
-      break;
-    case 'choice':
-      title = 'В облаке уже есть списки';
-      text = 'Выберите, что сделать с данными на этом устройстве. Это нужно сделать один раз.';
       break;
     case 'success': {
       title = 'Готово!';
@@ -2964,12 +2943,6 @@ function cancelAuthWizard() {
   }
 }
 
-function resolveAuthWizardChoice(kind) {
-  if (!authWizardOpen || authWizardState !== 'choice' || !pendingSyncChoice || authBusy) return;
-  setAuthWizardState('syncing');
-  resolveSyncChoice(kind);
-}
-
 function renderSyncUi() {
   if (!els.syncSignedOut) return;
   renderSyncLog();
@@ -3005,12 +2978,12 @@ function renderSyncUi() {
   els.syncAccountEmail.textContent = email;
   els.syncAccountEmail.hidden = !email;
   els.syncAvatar.textContent = (name.trim()[0] || '?').toUpperCase();
-  const choosing = Boolean(pendingSyncChoice);
-  els.syncChoice.hidden = !choosing;
-  els.syncActions.hidden = choosing;
-  els.syncNow.disabled = authBusy || choosing || syncNowBusy;
-  els.syncNow.textContent = syncNowBusy ? 'Синхронизируем…' : 'Синхронизировать';
-  els.syncSignOut.disabled = authBusy;
+  const busy = authBusy || Boolean(pendingSyncChoice) || syncNowBusy;
+  els.syncNow.disabled = busy;
+  els.syncNow.textContent = syncNowBusy ? 'Синхронизируем…' : 'Синхронизировать сейчас';
+  els.syncSignOut.disabled = authBusy || Boolean(pendingSyncChoice);
+  els.syncChoiceCloud.disabled = busy;
+  els.syncChoiceLocal.disabled = busy;
   showSyncError(syncErrorText);
   renderSyncStatus();
   renderLastSync();
@@ -3144,7 +3117,7 @@ function attachSyncListeners(uid, generation) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
     } else {
-      setSyncStatus('Не удалось синхронизироваться. Нажмите «Синхронизировать».', 'error');
+      setSyncStatus('Не удалось синхронизироваться. Проверьте интернет и попробуйте ещё раз.', 'error');
       showSyncError(friendlySyncError(error));
     }
   };
@@ -3202,7 +3175,7 @@ async function flushCloud() {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
       } else {
-        setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
+        setSyncStatus('Не удалось синхронизировать. Проверьте интернет и попробуйте ещё раз.', 'error');
         showSyncError(friendlySyncError(error));
       }
       recordSyncEvent(
@@ -3265,7 +3238,7 @@ async function applySyncChoice(kind) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setSyncStatus('Нет сети — изменения сохранятся на устройстве и отправятся позже.', 'busy');
       } else {
-        setSyncStatus('Не удалось синхронизировать. Проверьте интернет и нажмите «Синхронизировать».', 'error');
+        setSyncStatus('Не удалось синхронизировать. Проверьте интернет и попробуйте ещё раз.', 'error');
         showSyncError(friendlySyncError(error));
       }
       recordSyncEvent(
@@ -3281,19 +3254,36 @@ async function applySyncChoice(kind) {
   }
 }
 
-async function resolveSyncChoice(kind) {
-  if (!pendingSyncChoice || authBusy) return;
+async function manualSyncOverride(kind) {
+  if (!['cloud', 'local'].includes(kind)) return;
+  if (!currentUser || !fbDb || authBusy || syncNowBusy || pendingSyncChoice || syncFlushing) return;
+  const user = currentUser;
+  const generation = syncGeneration;
   authBusy = true;
+  showSyncError('');
+  setSyncStatus(kind === 'cloud' ? 'Берём данные из облака…' : 'Отправляем данные в облако…', 'busy');
   renderSyncUi();
   try {
-    telegramCloudHold = true;
-    cancelTelegramCloudTimer();
+    const remote = await fetchRemoteSnapshot(user.uid);
+    if (generation !== syncGeneration || !currentUser || currentUser.uid !== user.uid) return;
+    pendingSyncChoice = { remote, uid: user.uid, generation };
     await applySyncChoice(kind);
+  } catch (error) {
+    if (generation === syncGeneration) {
+      console.warn('Не удалось выполнить ручную синхронизацию:', error && error.code ? error.code : error);
+      setSyncStatus('Не удалось синхронизировать. Проверьте интернет и попробуйте ещё раз.', 'error');
+      showSyncError(friendlySyncError(error));
+      recordSyncEvent(
+        `Не удалось выполнить ручную синхронизацию: ${friendlySyncError(error)}${error && error.code ? ` (${error.code})` : ''}`,
+        'error'
+      );
+    }
   } finally {
-    telegramCloudHold = false;
-    scheduleTelegramCloudSync(300);
-    authBusy = false;
-    renderSyncUi();
+    if (generation === syncGeneration) {
+      pendingSyncChoice = null;
+      authBusy = false;
+      renderSyncUi();
+    }
   }
 }
 
@@ -3308,16 +3298,10 @@ async function startCloudSync(user) {
     const remote = await fetchRemoteSnapshot(user.uid);
     if (generation !== syncGeneration || !currentUser || currentUser.uid !== user.uid) return;
     const choice = { remote, uid: user.uid, generation };
-    if (countRemoteItems(remote) > 0 && countLocalItems() > 0) {
-      pendingSyncChoice = choice;
-      setSyncStatus('В облаке уже есть списки — выберите, что с ними сделать.', '');
-      recordSyncEvent('В облаке уже есть списки — нужен выбор', 'info');
-      renderSyncUi();
-      if (authWizardOpen) setAuthWizardState('choice');
-      return;
-    }
-    // Нет конфликта (одна из сторон пуста) — сразу объединяем без вопроса.
+    // Всегда объединяем автоматически. Добавления, изменения и удаления (надгробия)
+    // приходят из одного reconcile; пользователь ничего не выбирает.
     pendingSyncChoice = choice;
+    recordSyncEvent('Сверяем списки с облаком — объединяем автоматически', 'info');
     await applySyncChoice('merge');
   } catch (error) {
     if (generation !== syncGeneration) return;
@@ -3326,7 +3310,7 @@ async function startCloudSync(user) {
       setSyncStatus('Нет сети — списки пока на этом устройстве. Синхронизация начнётся, когда появится интернет.', 'busy');
       attachSyncListeners(user.uid, generation);
     } else {
-      setSyncStatus('Не удалось связаться с облаком. Проверьте интернет и нажмите «Синхронизировать».', 'error');
+      setSyncStatus('Не удалось связаться с облаком. Проверьте интернет и попробуйте ещё раз.', 'error');
       showSyncError(friendlySyncError(error));
     }
     recordSyncEvent(
@@ -3384,6 +3368,7 @@ function handleAuthStateChanged(user) {
       return;
     }
     currentUser = user;
+    if (els.syncAdvanced) els.syncAdvanced.open = false;
     if (authWizardOpen) setAuthWizardState('syncing');
     renderSyncUi();
     startCloudSync(user);
@@ -3393,6 +3378,7 @@ function handleAuthStateChanged(user) {
     syncGeneration++;
     detachSyncListeners();
     currentUser = null;
+    if (els.syncAdvanced) els.syncAdvanced.open = false;
     authBusy = false;
     syncNowBusy = false;
     stopSharedLists();
@@ -5417,18 +5403,14 @@ els.authWizardPrimary.addEventListener('click', () => {
 });
 els.authWizardSecondary.addEventListener('click', restartSafariAuthWizard);
 els.authWizardCancel.addEventListener('click', cancelAuthWizard);
-els.wizardChoiceMerge.addEventListener('click', () => resolveAuthWizardChoice('merge'));
-els.wizardChoiceCloud.addEventListener('click', () => resolveAuthWizardChoice('cloud'));
-els.wizardChoiceLocal.addEventListener('click', () => resolveAuthWizardChoice('local'));
 els.authWizard.addEventListener('cancel', (event) => {
   // Закрытие по Esc: не даём случайно бросить вход посреди операции.
   event.preventDefault();
   if (authWizardState === 'success') finishAuthWizardSuccess();
   else if (canCancelAuthWizard()) cancelAuthWizard();
 });
-els.syncChoiceMerge.addEventListener('click', () => resolveSyncChoice('merge'));
-els.syncChoiceCloud.addEventListener('click', () => resolveSyncChoice('cloud'));
-els.syncChoiceLocal.addEventListener('click', () => resolveSyncChoice('local'));
+els.syncChoiceCloud.addEventListener('click', () => manualSyncOverride('cloud'));
+els.syncChoiceLocal.addEventListener('click', () => manualSyncOverride('local'));
 els.syncNow.addEventListener('click', syncNow);
 els.syncSignOut.addEventListener('click', signOutFromSync);
 window.addEventListener('online', () => {

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Списки — покупки, дела и заметки</title>
-  <meta name="app-version" content="0.17.0">
+  <meta name="app-version" content="0.17.1">
   <meta name="description" content="Умные списки покупок, дел и заметок. Голосовой и текстовый ввод, ссылки на календарь, работа офлайн.">
   <meta name="theme-color" content="#f4efe6" id="themeColorMeta" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#11181c" media="(prefers-color-scheme: dark)">
@@ -231,38 +231,38 @@
             </div>
             <p class="sync-status" id="syncStatus" role="status" aria-live="polite"></p>
             <p class="sync-last" id="syncLast" role="status" aria-live="polite"></p>
-            <details class="sync-log" id="syncLogDetails">
-              <summary>Журнал синхронизации</summary>
-              <ol class="sync-log-list" id="syncLogList"></ol>
+            <p class="sync-auto-note" id="syncAutoNote">Добавления, изменения и удаления автоматически передаются на все устройства.</p>
+            <details class="sync-more" id="syncAdvanced">
+              <summary>Дополнительно</summary>
+              <div class="sync-more-body">
+                <div class="backup-actions" id="syncActions">
+                  <button class="btn btn-soft" id="syncNow" type="button">Синхронизировать сейчас</button>
+                  <button class="btn btn-ghost" id="syncSignOut" type="button">Выйти из аккаунта</button>
+                </div>
+                <details class="sync-log" id="syncLogDetails">
+                  <summary>Журнал синхронизации</summary>
+                  <ol class="sync-log-list" id="syncLogList"></ol>
+                </details>
+                <div id="syncManual">
+                  <p class="sync-more-title">Редкие ручные действия</p>
+                  <p class="settings-hint">Обычно они не нужны: синхронизация идёт сама. Используйте, только если уверены, какие данные должны остаться.</p>
+                  <div class="backup-choice">
+                    <div class="backup-choice-copy">
+                      <strong>Взять всё из облака</strong>
+                      <span>Списки на этом устройстве заменятся облачными.</span>
+                    </div>
+                    <button class="btn btn-soft" id="syncChoiceCloud" type="button">Взять из облака</button>
+                  </div>
+                  <div class="backup-choice">
+                    <div class="backup-choice-copy">
+                      <strong>Отправить всё с устройства</strong>
+                      <span>Списки в облаке заменятся данными с этого устройства.</span>
+                    </div>
+                    <button class="btn btn-soft" id="syncChoiceLocal" type="button">Отправить с устройства</button>
+                  </div>
+                </div>
+              </div>
             </details>
-            <div id="syncChoice" hidden>
-              <p class="sheet-text"><strong>В облаке уже есть списки.</strong> Что сделать с данными на этом устройстве?</p>
-              <div class="backup-choice">
-                <div class="backup-choice-copy">
-                  <strong>Объединить</strong>
-                  <span>Списки с устройства и из облака сложатся, совпадающие не задвоятся. Рекомендуется.</span>
-                </div>
-                <button class="btn btn-primary" id="syncChoiceMerge" type="button">Объединить</button>
-              </div>
-              <div class="backup-choice">
-                <div class="backup-choice-copy">
-                  <strong>Взять из облака</strong>
-                  <span>Списки на этом устройстве заменятся облачными.</span>
-                </div>
-                <button class="btn btn-soft" id="syncChoiceCloud" type="button">Из облака</button>
-              </div>
-              <div class="backup-choice">
-                <div class="backup-choice-copy">
-                  <strong>Загрузить с устройства</strong>
-                  <span>Списки в облаке заменятся данными с этого устройства.</span>
-                </div>
-                <button class="btn btn-soft" id="syncChoiceLocal" type="button">Из устройства</button>
-              </div>
-            </div>
-            <div class="backup-actions" id="syncActions">
-              <button class="btn btn-soft" id="syncNow" type="button">Синхронизировать</button>
-              <button class="btn btn-ghost" id="syncSignOut" type="button">Выйти</button>
-            </div>
           </div>
           <p class="backup-error" id="syncError" role="alert" hidden></p>
         </section>
@@ -549,29 +549,6 @@
         <li>Выберите аккаунт и вернитесь в «Списки» — мы проверим всё сами.</li>
       </ol>
       <p class="wizard-countdown" id="authWizardCountdown" hidden></p>
-      <div class="wizard-choice" id="authWizardChoice" hidden>
-        <div class="backup-choice">
-          <div class="backup-choice-copy">
-            <strong>Объединить</strong>
-            <span>Рекомендуется: списки сложатся, совпадения не задвоятся.</span>
-          </div>
-          <button class="btn btn-primary" id="wizardChoiceMerge" type="button">Объединить</button>
-        </div>
-        <div class="backup-choice">
-          <div class="backup-choice-copy">
-            <strong>Взять из облака</strong>
-            <span>Списки на этом устройстве заменятся облачными.</span>
-          </div>
-          <button class="btn btn-soft" id="wizardChoiceCloud" type="button">Из облака</button>
-        </div>
-        <div class="backup-choice">
-          <div class="backup-choice-copy">
-            <strong>Загрузить с устройства</strong>
-            <span>Списки в облаке заменятся данными с этого устройства.</span>
-          </div>
-          <button class="btn btn-soft" id="wizardChoiceLocal" type="button">Из устройства</button>
-        </div>
-      </div>
       <p class="backup-error" id="authWizardError" role="alert" hidden></p>
       <div class="wizard-actions">
         <button class="btn btn-primary btn-wide" id="authWizardPrimary" type="button" hidden></button>
