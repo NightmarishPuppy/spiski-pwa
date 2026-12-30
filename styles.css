@@ -258,6 +258,14 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
 .cal-link .cal-go { width: 13px; height: 13px; opacity: 0.62; margin-left: 1px; }
 .cal-link:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 8px 16px -12px var(--accent-strong); }
 .cal-link:active { transform: translateY(0); }
+/* Подтверждение из Cloudflare: напоминание в Telegram стоит в очереди. */
+.tg-reminder {
+  display: flex; align-items: center; width: fit-content; max-width: 100%;
+  margin-top: 7px; padding: 5px 10px; border-radius: 11px;
+  background: var(--accent-soft); color: var(--accent-ink);
+  font-size: calc(12px * var(--font-scale)); line-height: 1.35; font-weight: 650;
+  overflow-wrap: anywhere;
+}
 
 /* Заметки */
 .note-card {
@@ -547,6 +555,12 @@ body[data-mode="notes"] .blob-c { background: #e7dfae; }
   margin: 20px 2px 0; color: var(--muted);
   font-size: calc(12px * var(--font-scale)); line-height: 1.5;
 }
+.settings-telegram-reminders {
+  margin: 10px 2px 0; color: var(--muted);
+  font-size: calc(12px * var(--font-scale)); line-height: 1.5;
+}
+.settings-telegram-reminders.is-ok { color: var(--accent-ink); }
+.settings-telegram-reminders.is-error { color: #8f392c; }
 .settings-more-btn {
   display: flex; align-items: center; gap: 10px; width: 100%;
   margin-top: 26px; padding: 14px 2px 2px;
@@ -1190,5 +1204,6 @@ html.is-telegram .telegram-cloud-note { margin: 0 0 10px; }
   html[data-tg-theme="dark"] .backup-choice.is-danger { background: rgba(179, 73, 58, 0.17); border-color: rgba(233, 133, 114, 0.25); }
   html[data-tg-theme="dark"] .backup-choice.is-danger .btn { background: var(--surface-solid); border-color: rgba(233, 133, 114, 0.28); }
   html[data-tg-theme="dark"] .backup-error, html[data-tg-theme="dark"] .settings-hint.is-error, html[data-tg-theme="dark"] .sync-status.is-error { color: #ffb4a5; }
+  html[data-tg-theme="dark"] .settings-telegram-reminders.is-error { color: #ffb4a5; }
   html[data-tg-theme="dark"] .backup-error { background: rgba(179, 73, 58, 0.2); border-color: rgba(233, 133, 114, 0.22); }
   html[data-tg-theme="dark"] .btn-ghost:hover { background: rgba(255, 255, 255, 0.07); }

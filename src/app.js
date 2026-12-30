@@ -14,6 +14,7 @@ import {
   TG_CHUNK_SIZE, telegramRemoteFromState, encodeTelegramPayload, decodeTelegramPayload,
   splitTelegramChunks, parseTelegramPointer, nextTelegramChunkSet, hasTelegramRemoteData
 } from './telegram.js';
+import { buildReminderSnapshot, localReminderTimestamp } from './reminders.js';
 import {
   SHARED_NAME_MAX, SHARED_INVITE_TTL_MS,
   SHARED_LIST_ID_RE, SHARED_INVITE_TOKEN_RE,
@@ -33,7 +34,15 @@ const SHOPPING_HISTORY_KEY = 'spiski-pwa.shopping-history.v1';
 const TEXT_SIZE_KEY = 'spiski-pwa.text-size.v1';
 const SHARED_STORAGE_PREFIX = 'spiski-pwa.shared.v1.';
 const PENDING_SHARED_INVITE_KEY = 'spiski-pwa.shared-invite.v1';
-const APP_VERSION = '0.16.4';
+// Заполним адресом развёрнутого Cloudflare Worker перед выпуском 0.17.0.
+// window.__SPISKI_REMINDER_API_URL__ используется только локальными браузерными тестами.
+const TELEGRAM_REMINDER_API = 'https://spiski-reminders.nightmarishpuppy-spiski.workers.dev';
+const HAS_REMINDER_API_OVERRIDE = typeof window !== 'undefined' && typeof window.__SPISKI_REMINDER_API_URL__ === 'string';
+const TELEGRAM_REMINDER_API_URL = HAS_REMINDER_API_OVERRIDE ? window.__SPISKI_REMINDER_API_URL__ : TELEGRAM_REMINDER_API;
+const TELEGRAM_REMINDER_SYNC_DELAY_MS = 900;
+const TELEGRAM_REMINDER_RETRY_MIN_MS = 15000;
+const TELEGRAM_REMINDER_RETRY_MAX_MS = 60000;
+const APP_VERSION = '0.17.0';
 const MODES = ['shopping', 'tasks', 'notes'];
 const NOTE_TITLE_MAX = 70;
 const NOTE_FOLDER_MAX = 32;
@@ -187,6 +196,7 @@ const els = {
   syncLogDetails: $('syncLogDetails'),
   syncLogList: $('syncLogList'),
   telegramCloudNote: $('telegramCloudNote'),
+  telegramRemindersStatus: $('telegramRemindersStatus'),
   checkUpdateBtn: $('checkUpdateBtn'),
   appVersionLabel: $('appVersionLabel'),
   updateStatus: $('updateStatus'),
@@ -351,6 +361,16 @@ let telegramCloudQueued = false;
 let telegramCloudTimer = null;
 let telegramCloudRetryTimer = null;
 let telegramCloudHold = false;
+let telegramReminderSyncTimer = null;
+let telegramReminderRetryTimer = null;
+let telegramReminderSyncBusy = false;
+let telegramReminderSyncQueued = false;
+let telegramReminderSyncStatus = 'idle';
+let telegramReminderSyncError = '';
+let telegramReminderCounts = { pending: 0, sent: 0, skipped: 0, cancelled: 0 };
+let telegramReminderNextDueAt = null;
+let telegramReminderLastDigest = '';
+let telegramReminderRetryDelay = TELEGRAM_REMINDER_RETRY_MIN_MS;
 
 function saveState() {
   try {
@@ -364,6 +384,7 @@ function saveState() {
   if (!suppressSyncSchedule) {
     scheduleCloudFlush();
     scheduleTelegramCloudSync(600);
+    scheduleTelegramReminderSync(1100);
   }
 }
 
@@ -1365,6 +1386,7 @@ function renderItems() {
     const sorted = sortedModeItems(mode);
     const activeIds = sorted.filter((x) => !x.done).map((x) => x.id);
     const doneIds = sorted.filter((x) => x.done).map((x) => x.id);
+    const telegramRemindersConfirmed = mode === 'tasks' && telegramReminderViewConfirmed();
     for (const item of sorted) {
       const li = document.createElement('li');
       li.className = `item${item.done ? ' is-done' : ''}${freshIds.has(item.id) ? ' is-new' : ''}`;
@@ -1389,6 +1411,10 @@ function renderItems() {
       if (mode === 'tasks' && item.due) {
         const link = makeCalendarLink(item);
         if (link) body.append(link);
+        if (telegramRemindersConfirmed) {
+          const reminderHint = makeTelegramReminderHint(item);
+          if (reminderHint) body.append(reminderHint);
+        }
       }
       li.append(body);
       const ids = item.done ? doneIds : activeIds;
@@ -1455,6 +1481,7 @@ function renderAll() {
   renderShoppingListsBar();
   renderItems();
   renderSyncUi();
+  renderTelegramReminderStatus();
   renderFrequentShopping();
   if (els.searchDialog && els.searchDialog.open) renderSearchResults();
 }
@@ -3054,6 +3081,7 @@ function adoptLocalState(nextState) {
   if (telegramCloudEnabled && !telegramCloudBusy) scheduleTelegramCloudSync(150);
   freshIds.clear();
   renderAll();
+  scheduleTelegramReminderSync(300);
 }
 
 async function writePushes(uid, pushes) {
@@ -4858,7 +4886,7 @@ async function checkForAppUpdate() {
     try {
       await Promise.allSettled([
         './styles.css', './src/app.js', './src/parse.js', './src/calendar.js', './src/backup.js',
-        './src/sync.js', './src/telegram.js', './src/shared.js', './src/firebase-config.js'
+        './src/sync.js', './src/telegram.js', './src/reminders.js', './src/shared.js', './src/firebase-config.js'
       ].map((asset) => fetch(asset, { cache: 'reload' })));
     } catch { /* переход ниже всё равно попробует свежий адрес */ }
     const nextUrl = new URL(location.href);
@@ -5554,6 +5582,19 @@ function setupTelegramWebApp() {
       if (telegramCloudEnabled) scheduleTelegramCloudSync(300);
     });
   }
+  if (telegramReminderAvailable()) scheduleTelegramReminderSync(50);
+  document.addEventListener('visibilitychange', () => {
+    if (!telegramReminderAvailable()) return;
+    if (document.hidden) {
+      cancelTelegramReminderSyncTimer();
+      syncTelegramReminders();
+    } else {
+      scheduleTelegramReminderSync(250);
+    }
+  });
+  window.addEventListener('online', () => {
+    if (telegramReminderAvailable()) scheduleTelegramReminderSync(250);
+  });
   // Полноэкранный режим (Telegram 8.0+). Если Telegram откажет — остаёмся в обычном окне.
   try {
     if (telegramVersionAtLeast('8.0') && typeof tg.requestFullscreen === 'function' && !tg.isFullscreen) tg.requestFullscreen();
@@ -5798,6 +5839,182 @@ async function overwriteTelegramCloudWithState() {
     if (telegramCloudQueued) {
       telegramCloudQueued = false;
       scheduleTelegramCloudSync(50);
+    }
+  }
+}
+
+// ───────────────────────────── Напоминания в Telegram ─────────────────────────────
+// Необязательный Cloudflare Worker (cloudflare/worker.js). Если адрес не задан, раздел
+// не показывается и сетевых запросов нет. Worker присылает сообщение через бота в срок.
+
+function telegramReminderAvailable() {
+  return Boolean(telegramActive && TELEGRAM_REMINDER_API_URL && telegramWebApp
+    && typeof telegramWebApp.initData === 'string' && telegramWebApp.initData);
+}
+
+function cancelTelegramReminderSyncTimer() {
+  if (telegramReminderSyncTimer) {
+    clearTimeout(telegramReminderSyncTimer);
+    telegramReminderSyncTimer = null;
+  }
+}
+
+function cancelTelegramReminderRetryTimer() {
+  if (telegramReminderRetryTimer) {
+    clearTimeout(telegramReminderRetryTimer);
+    telegramReminderRetryTimer = null;
+  }
+}
+
+function scheduleTelegramReminderRetry() {
+  if (!telegramReminderAvailable()) return;
+  cancelTelegramReminderRetryTimer();
+  const delay = telegramReminderRetryDelay;
+  telegramReminderRetryDelay = Math.min(TELEGRAM_REMINDER_RETRY_MAX_MS, telegramReminderRetryDelay * 2);
+  telegramReminderRetryTimer = setTimeout(() => {
+    telegramReminderRetryTimer = null;
+    syncTelegramReminders({ force: true });
+  }, delay);
+}
+
+function scheduleTelegramReminderSync(delay = TELEGRAM_REMINDER_SYNC_DELAY_MS) {
+  if (!telegramReminderAvailable()) return;
+  cancelTelegramReminderSyncTimer();
+  telegramReminderSyncTimer = setTimeout(() => {
+    telegramReminderSyncTimer = null;
+    syncTelegramReminders();
+  }, Math.max(0, delay));
+}
+
+/** Совпадает ли текущее состояние дел с тем, что сервер уже подтвердил. */
+function telegramReminderViewConfirmed() {
+  if (!telegramReminderAvailable() || telegramReminderSyncStatus !== 'ok' || !telegramReminderLastDigest) return false;
+  try {
+    return JSON.stringify(buildReminderSnapshot(state, { now: Date.now() }).entries) === telegramReminderLastDigest;
+  } catch {
+    return false;
+  }
+}
+
+function makeTelegramReminderHint(item) {
+  if (!item || item.done || !item.due) return null;
+  const when = localReminderTimestamp(item.due);
+  if (!when || when.dueAt <= Date.now()) return null;
+  const hint = document.createElement('span');
+  hint.className = 'tg-reminder';
+  hint.textContent = `🔔 Напомню в Telegram — ${formatDue({ date: item.due.date, time: when.time })}`;
+  hint.title = 'Бот пришлёт сообщение в этот чат в указанное время.';
+  return hint;
+}
+
+function renderTelegramReminderStatus() {
+  const el = els.telegramRemindersStatus;
+  if (!el) return;
+  if (!telegramActive || !TELEGRAM_REMINDER_API_URL) {
+    el.hidden = true;
+    el.textContent = '';
+    el.className = 'settings-telegram-reminders';
+    return;
+  }
+  el.hidden = false;
+  el.className = 'settings-telegram-reminders';
+  if (telegramReminderSyncStatus === 'ok') {
+    el.classList.add('is-ok');
+    const pending = Number(telegramReminderCounts.pending) || 0;
+    if (pending > 0) {
+      const noun = pluralRu(pending, ['дело', 'дела', 'дел']);
+      const verb = pluralRu(pending, ['ждёт', 'ждут', 'ждут']);
+      el.textContent = `🔔 Напоминания в Telegram включены: ${pending} ${noun} ${verb} срока.`;
+    } else {
+      el.textContent = '🔔 Напоминания в Telegram включены. Добавьте дело с датой — напомню в этот чат.';
+    }
+  } else if (telegramReminderSyncStatus === 'error') {
+    el.classList.add('is-error');
+    el.textContent = `🔔 ${telegramReminderSyncError || 'Не удалось передать напоминания. Попробую ещё раз автоматически.'}`;
+  } else {
+    el.textContent = '🔔 Напоминания в Telegram подключаются…';
+  }
+}
+
+async function syncTelegramReminders({ force = false } = {}) {
+  if (!telegramReminderAvailable()) return;
+  if (telegramReminderSyncBusy) {
+    telegramReminderSyncQueued = true;
+    return;
+  }
+  let snapshot;
+  let digest;
+  try {
+    snapshot = buildReminderSnapshot(state, { now: Date.now() });
+    digest = JSON.stringify(snapshot.entries);
+  } catch (error) {
+    telegramReminderSyncStatus = 'error';
+    telegramReminderSyncError = 'Не удалось подготовить напоминания. Попробуйте ещё раз позже.';
+    renderTelegramReminderStatus();
+    return;
+  }
+  if (!force && telegramReminderSyncStatus === 'ok' && digest === telegramReminderLastDigest) return;
+
+  telegramReminderSyncBusy = true;
+  cancelTelegramReminderSyncTimer();
+  cancelTelegramReminderRetryTimer();
+  let timedOut = false;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, 12000) : null;
+  let retryable = false;
+  try {
+    const endpoint = `${TELEGRAM_REMINDER_API_URL.replace(/\/+$/, '')}/api/reminders/sync`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: telegramWebApp.initData, snapshot }),
+      signal: controller ? controller.signal : undefined
+    });
+    let data = null;
+    try { data = await response.json(); } catch { data = null; }
+    if (!response.ok || !data || data.ok !== true) {
+      const error = new Error('Reminder sync was not accepted');
+      error.status = response.status;
+      error.code = data && data.error ? data.error : '';
+      throw error;
+    }
+    const counts = data.counts || {};
+    telegramReminderCounts = {
+      pending: Math.max(0, Number(counts.pending) || 0),
+      sent: Math.max(0, Number(counts.sent) || 0),
+      skipped: Math.max(0, Number(counts.skipped) || 0),
+      cancelled: Math.max(0, Number(counts.cancelled) || 0)
+    };
+    telegramReminderNextDueAt = Number.isFinite(data.nextDueAt) ? data.nextDueAt : null;
+    telegramReminderSyncStatus = 'ok';
+    telegramReminderSyncError = '';
+    telegramReminderLastDigest = digest;
+    telegramReminderRetryDelay = TELEGRAM_REMINDER_RETRY_MIN_MS;
+  } catch (error) {
+    const status = Number(error && error.status) || 0;
+    telegramReminderSyncStatus = 'error';
+    if (status === 401) {
+      telegramReminderSyncError = 'Не удалось подтвердить вход в Telegram. Закройте и откройте мини-приложение заново — напоминания подключатся снова.';
+    } else if (status === 400) {
+      telegramReminderSyncError = 'Сервис не принял данные напоминаний. Закройте и откройте мини-приложение заново.';
+    } else if (!navigator.onLine) {
+      telegramReminderSyncError = 'Нет связи с интернетом — напоминания передадутся, когда сеть вернётся.';
+      retryable = true;
+    } else {
+      telegramReminderSyncError = timedOut
+        ? 'Сервис напоминаний не ответил вовремя. Попробую ещё раз автоматически.'
+        : 'Не удалось передать напоминания. Попробую ещё раз автоматически.';
+      retryable = true;
+    }
+    if (retryable) scheduleTelegramReminderRetry();
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+    telegramReminderSyncBusy = false;
+    renderTelegramReminderStatus();
+    if (state.activeTab === 'tasks') renderItems();
+    if (telegramReminderSyncQueued) {
+      telegramReminderSyncQueued = false;
+      scheduleTelegramReminderSync(50);
     }
   }
 }
